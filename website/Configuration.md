@@ -37,8 +37,8 @@ Set `DATA_STORAGE=s3` plus:
 |------|------------------|---------|
 | `S3_ENDPOINT` | Hostname only, no scheme | |
 | `S3_REGION` | Region (`auto` for Google Cloud) | |
-| `S3_ACCESS_KEY` | Access key | |
-| `S3_SECRET_KEY` | Secret key | |
+| `S3_ACCESS_KEY` | Access key. Leave it and `S3_SECRET_KEY` unset to use the AWS default credential chain, see [Storage -> S3](./Storage#credentials) | |
+| `S3_SECRET_KEY` | Secret key. Set together with `S3_ACCESS_KEY`, or leave both unset | |
 | `S3_BUCKET` | Bucket name | `playwright-reports-server` |
 | `S3_PORT` | Custom port (self-hosted) | |
 | `S3_USE_SSL` | Use HTTPS to the S3 endpoint (`false` for local MinIO over plain HTTP) | `true` |
