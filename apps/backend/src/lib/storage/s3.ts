@@ -33,6 +33,7 @@ import {
   parseRemoteReportMetadata,
   resolveBrandingAssetPaths,
 } from './remoteShared.js';
+import { resolveStaticS3Credentials } from './s3Credentials.js';
 import { safeZipEntryPath } from './streamUtils.js';
 import type {
   AttachmentDeleteResult,
@@ -47,37 +48,36 @@ import type {
 } from './types.js';
 import { parseContentRange } from './types.js';
 
-const createClient = () => {
-  const endPoint = env.S3_ENDPOINT;
-  const accessKey = env.S3_ACCESS_KEY;
-  const secretKey = env.S3_SECRET_KEY;
-  const port = env.S3_PORT;
-  const region = env.S3_REGION;
+type S3ClientEnv = Pick<
+  typeof env,
+  'S3_ENDPOINT' | 'S3_ACCESS_KEY' | 'S3_SECRET_KEY' | 'S3_PORT' | 'S3_REGION' | 'S3_USE_SSL'
+>;
+
+export const createClient = (config: S3ClientEnv = env) => {
+  const endPoint = config.S3_ENDPOINT;
+  const port = config.S3_PORT;
+  const region = config.S3_REGION;
 
   if (!endPoint) {
     throw new Error('S3_ENDPOINT is required');
   }
 
-  if (!accessKey) {
-    throw new Error('S3_ACCESS_KEY is required');
-  }
+  // Static keys are optional. Without them `credentials` is left out of the
+  // client config so the SDK default provider chain resolves them (IRSA, EKS Pod
+  // Identity, instance roles, AWS_* env vars, ...).
+  const credentials = resolveStaticS3Credentials(config.S3_ACCESS_KEY, config.S3_SECRET_KEY);
 
-  if (!secretKey) {
-    throw new Error('S3_SECRET_KEY is required');
-  }
+  console.log(
+    `[s3] creating client (${credentials ? 'static credentials' : 'default credential provider chain'})`
+  );
 
-  console.log('[s3] creating client');
-
-  const protocol = env.S3_USE_SSL ? 'https://' : 'http://';
+  const protocol = config.S3_USE_SSL ? 'https://' : 'http://';
   const endpointUrl = port ? `${protocol}${endPoint}:${port}` : `${protocol}${endPoint}`;
 
   const client = new S3Client({
     region: region || 'us-east-1',
     endpoint: endpointUrl,
-    credentials: {
-      accessKeyId: accessKey,
-      secretAccessKey: secretKey,
-    },
+    ...(credentials && { credentials }),
     // S3-compatible services like Minio require path-style addressing.
     forcePathStyle: true,
   });

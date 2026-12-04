@@ -38,12 +38,42 @@ What this means per backend:
 DATA_STORAGE=s3
 S3_ENDPOINT=<hostname, no scheme>    # e.g. s3.amazonaws.com or my.minio.com
 S3_REGION=<region>                   # 'auto' for GCS, see below
-S3_ACCESS_KEY=<key>
-S3_SECRET_KEY=<secret>
+S3_ACCESS_KEY=<key>                  # optional on AWS, see Credentials
+S3_SECRET_KEY=<secret>               # optional on AWS, see Credentials
 S3_BUCKET=playwright-reports-server  # default
 ```
 
 Tested against AWS S3, MinIO and Google Cloud Storage (with some caveats).
+
+### Credentials
+
+With `S3_ACCESS_KEY` and `S3_SECRET_KEY` set, the server uses those keys, for both the reports and Litestream.
+
+Leave **both** unset and the server falls back to the [AWS default credential provider chain](https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html), so no long-lived keys have to be stored. That includes:
+
+- `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`) environment variables
+- Web identity tokens, which is how IAM Roles for Service Accounts (IRSA) on EKS works
+- Container credentials (ECS task roles, EKS Pod Identity)
+- EC2 instance profiles
+- Shared config and SSO profiles
+
+Setting only one of the two keys is an error, so a typo doesn't silently switch you to the chain.
+
+On EKS with IRSA, for example, annotate the pod's service account with the role and set no keys:
+
+```
+DATA_STORAGE=s3
+S3_ENDPOINT=s3.us-west-2.amazonaws.com
+S3_REGION=us-west-2                  # must match the bucket's region
+S3_BUCKET=my-pw-reports
+```
+
+The role needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket, plus `s3:CreateBucket` only if you want the server to create a missing bucket.
+
+Litestream uses the same chain, with two things to know:
+
+- When the chain is in use and `S3_ENDPOINT` is a standard AWS S3 endpoint, the endpoint is left out of the generated Litestream config. Litestream applies a custom endpoint to its STS call as well, which breaks the web identity login, and it finds the right S3 endpoint from `S3_REGION` anyway. Endpoints of other services (MinIO, GCS) are always passed through, and so is the endpoint when static keys are set.
+- The bundled Litestream (0.3.x) can't read EKS Pod Identity credentials yet. With Pod Identity the server's own S3 access works, but metadata replication needs IRSA, an instance role or static keys.
 
 ### Google Cloud Storage gotcha
 

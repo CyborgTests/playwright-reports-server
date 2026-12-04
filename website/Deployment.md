@@ -70,7 +70,7 @@ helm install pw-reports oci://ghcr.io/cyborgtests/charts/playwright-reports-serv
 - `storage.type: fs` (default): `/app/data` on a PersistentVolumeClaim from the StatefulSet. Prefer
   a block storage class: SQLite does not like network file systems.
 - `storage.type: s3`: reports in the bucket, Litestream keeps the metadata DB there, the pod only
-  needs a scratch volume. Keys come from an existing Secret (`storage.s3.existingSecret`).
+  needs a scratch volume. Keys come from an existing Secret (`storage.s3.existingSecret`), or leave it empty to use IAM roles (IRSA) instead, see [Storage -> Credentials](./Storage#credentials).
 
 All values are listed in the chart [README](https://github.com/CyborgTests/playwright-reports-server/blob/main/charts/playwright-reports-server/README.md).
 

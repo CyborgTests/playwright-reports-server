@@ -107,6 +107,7 @@ spec:
               value: {{ .bucket | quote }}
             - name: S3_USE_SSL
               value: {{ .useSSL | quote }}
+            {{- if .existingSecret }}
             - name: S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -117,6 +118,7 @@ spec:
                 secretKeyRef:
                   name: {{ .existingSecret }}
                   key: {{ .secretKeyKey }}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}

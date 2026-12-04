@@ -53,8 +53,14 @@ export const env = cleanEnv(process.env, {
   }),
   // s3
   S3_ENDPOINT: str({ desc: 'S3 endpoint', default: undefined }),
-  S3_ACCESS_KEY: str({ desc: 'S3 access key', default: undefined }),
-  S3_SECRET_KEY: str({ desc: 'S3 secret key', default: undefined }),
+  S3_ACCESS_KEY: str({
+    desc: 'S3 access key. Optional: leave it and S3_SECRET_KEY unset to use the AWS default credential chain (e.g. IRSA, instance role, AWS_* env vars).',
+    default: undefined,
+  }),
+  S3_SECRET_KEY: str({
+    desc: 'S3 secret key. Set together with S3_ACCESS_KEY, or leave both unset.',
+    default: undefined,
+  }),
   S3_PORT: num({ desc: 'S3 port', default: undefined }),
   S3_REGION: str({ desc: 'S3 region', default: undefined }),
   S3_USE_SSL: bool({
