@@ -12,6 +12,7 @@ import {
   Type,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -69,15 +70,13 @@ function newBlock(type: SlackBlock['type']): SlackBlock {
 // Stable per-item React keys that grow/shrink with `count`; reordering is left
 // to callers via the returned setter.
 function useStableIds(count: number) {
-  const [ids, setIds] = useState<string[]>(() =>
-    Array.from({ length: count }, () => crypto.randomUUID())
-  );
+  const [ids, setIds] = useState<string[]>(() => Array.from({ length: count }, () => uuidv4()));
   useEffect(() => {
     setIds((prev) => {
       if (prev.length === count) return prev;
       if (prev.length < count) {
         const grown = prev.slice();
-        while (grown.length < count) grown.push(crypto.randomUUID());
+        while (grown.length < count) grown.push(uuidv4());
         return grown;
       }
       return prev.slice(0, count);
@@ -107,7 +106,7 @@ export function SlackBlockEditor({ blocks, onChange, variables }: Readonly<Slack
     onChange(blocks.map((b, i) => (i === idx ? patch : b)));
   };
   const add = (type: SlackBlock['type']) => {
-    setIds([...ids, crypto.randomUUID()]);
+    setIds([...ids, uuidv4()]);
     onChange([...blocks, newBlock(type)]);
   };
 
@@ -294,7 +293,7 @@ function ActionsBlockForm({ block, variables, onChange }: Readonly<ActionsBlockF
   };
   const addButton = () => {
     if (block.buttons.length >= 5) return;
-    setBtnIds([...btnIds, crypto.randomUUID()]);
+    setBtnIds([...btnIds, uuidv4()]);
     onChange({ ...block, buttons: [...block.buttons, { label: 'View', url: '{{reportUrl}}' }] });
   };
 

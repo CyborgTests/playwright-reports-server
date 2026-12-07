@@ -1,5 +1,6 @@
 import type { HeaderLink } from '@playwright-reports/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { getPresetIcon, HEADER_LINK_ICON_CATALOG } from '@/components/header-link-icons';
 import { LinkIcon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
@@ -71,7 +72,7 @@ export default function AddLinkModal({ isOpen, onAddLink, onCancel }: Readonly<A
     if (!canSubmit) return;
     const trimmedLabel = label.trim();
     const fallbackLabel = preset?.title ?? '';
-    const id = (globalThis.crypto?.randomUUID?.() ?? `link-${Date.now()}`) as string;
+    const id = uuidv4();
 
     onAddLink(
       {

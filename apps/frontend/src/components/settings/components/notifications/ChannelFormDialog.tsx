@@ -7,6 +7,7 @@ import {
   type WebhookChannelConfig,
 } from '@playwright-reports/shared';
 import { useEffect, useMemo, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -134,7 +135,7 @@ function restoreStoredSecrets(
 
 function buildNewChannel(type: 'slack' | 'webhook'): NotificationChannel {
   const base = {
-    id: crypto.randomUUID(),
+    id: uuidv4(),
     name: type === 'slack' ? 'Slack' : 'Webhook',
     enabled: true,
     rules: [],
