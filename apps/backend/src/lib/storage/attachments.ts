@@ -81,5 +81,6 @@ export async function deleteEntries(
   return {
     freed: outcomes.reduce<number>((total, size) => total + (size ?? 0), 0),
     failed: outcomes.filter((size) => size === null).length,
+    removed: outcomes.filter((size) => size !== null).length,
   };
 }

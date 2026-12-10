@@ -29,18 +29,30 @@ export function createDatabase(): Database.Database {
 
   console.log(`[db] creating database at ${dbPath}`);
 
-  const db = new Database(dbPath, {
-    // Set verbose to console.log to trace every SQL statement.
-    verbose: undefined,
-  });
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath, {
+      // Set verbose to console.log to trace every SQL statement.
+      verbose: undefined,
+    });
 
-  db.pragma('journal_mode = WAL');
-  db.pragma('synchronous = NORMAL');
-  db.pragma('cache_size = -8000');
-  db.pragma('mmap_size = 33554432');
-  db.pragma('temp_store = MEMORY');
-  db.pragma('foreign_keys = ON');
-  db.pragma('auto_vacuum = INCREMENTAL');
+    db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = NORMAL');
+    db.pragma('cache_size = -8000');
+    db.pragma('mmap_size = 33554432');
+    db.pragma('temp_store = MEMORY');
+    db.pragma('foreign_keys = ON');
+    db.pragma('auto_vacuum = INCREMENTAL');
+  } catch (error) {
+    // A volume that ran out of space fails right at the WAL pragma. Don't leak the
+    // half-open connection: recovery frees space and opens a fresh one.
+    try {
+      db?.close();
+    } catch {
+      // the connection is already unusable
+    }
+    throw error;
+  }
 
   instance[initiatedDb] = db;
 

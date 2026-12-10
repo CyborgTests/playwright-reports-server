@@ -1,6 +1,6 @@
 import type { AccessMatrixOverrides, Role } from '../access.js';
 import type { LlmCircuitStatus } from './analytics.js';
-import type { AttachmentCleanupKind, CronConfig } from './cleanup.js';
+import type { AttachmentCleanupKind, CronConfig, StorageGuardConfig } from './cleanup.js';
 
 export type UUID = `${string}-${string}-${string}-${string}-${string}`;
 
@@ -178,6 +178,7 @@ export interface SiteWhiteLabelConfig {
   azureContainer?: string;
   cron?: CronConfig;
   llm?: LLMConfig;
+  storageGuard?: StorageGuardConfig;
   testManagement?: TestManagementConfig;
   notifications?: NotificationsConfig;
   oauth?: OAuthConfig;
@@ -427,6 +428,9 @@ export interface ServerDataInfo {
   numOfReports: number;
   reportsFolderSizeinMB: string;
   availableSizeinMB: string;
+  /** Raw numbers behind `availableSizeinMB`; null when the volume can't be measured. */
+  availableBytes?: number | null;
+  totalBytes?: number | null;
 }
 
 export interface ResultDetails {
@@ -495,6 +499,7 @@ export interface ServerConfig {
   accessMatrix?: AccessMatrixOverrides;
   cron?: CronConfig;
   llm?: LLMConfig;
+  storageGuard?: StorageGuardConfig;
   testManagement?: TestManagementConfig;
   notifications?: NotificationsConfig;
 }

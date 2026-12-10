@@ -5,6 +5,7 @@ import {
   RESERVED_REPORT_FIELDS,
   ROOT_CAUSE_CATEGORIES,
   SECRET_MASK,
+  STORAGE_GUARD_MIN_FREE_PERCENT,
 } from '@playwright-reports/shared';
 import { z } from 'zod';
 
@@ -31,6 +32,16 @@ export const CleanupEstimatesQuerySchema = z.partialRecord(z.enum(CLEANUP_KINDS)
 export const CleanupConfirmRequestSchema = z.object({
   kind: z.enum(CLEANUP_KINDS),
   days: z.number().int().positive().max(36500),
+});
+
+export const CleanupNowRequestSchema = z.object({
+  // Falls back to the saved storage guard threshold.
+  minFreePercent: z
+    .number()
+    .int()
+    .min(STORAGE_GUARD_MIN_FREE_PERCENT.min)
+    .max(STORAGE_GUARD_MIN_FREE_PERCENT.max)
+    .optional(),
 });
 
 export const ListReportsQuerySchema = z.object({

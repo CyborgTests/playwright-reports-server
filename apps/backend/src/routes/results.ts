@@ -8,6 +8,7 @@ import { parseOffsetQuery } from '../lib/pagination.js';
 import { DeleteResultsRequestSchema, ListResultsQuerySchema } from '../lib/schemas/index.js';
 import { reportResultsDb } from '../lib/service/db/index.js';
 import { service } from '../lib/service/index.js';
+import { InsufficientStorageError, storageGuard } from '../lib/service/storageGuard.js';
 import { DEFAULT_STREAM_CHUNK_SIZE } from '../lib/storage/constants.js';
 import { ValidationError, validateSchema } from '../lib/validation/index.js';
 import { withError } from '../lib/withError.js';
@@ -152,6 +153,17 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
       const query = request.query as Record<string, string>;
       const contentLength = query.fileContentLength || '';
 
+      const incomingBytes = Number.parseInt(
+        contentLength || String(request.headers['content-length'] || ''),
+        10
+      );
+      const capacity = await storageGuard.ensureCapacity(
+        Number.isFinite(incomingBytes) ? incomingBytes : 0
+      );
+      if (!capacity.ok) {
+        return reply.status(507).send({ error: capacity.error });
+      }
+
       // When fileContentLength is provided we can hand back a presigned URL for direct upload.
       const presignedUrl = contentLength ? await service.getPresignedUrl(fileName) : '';
 
@@ -178,6 +190,9 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'upload result failed: No result data' });
       }
 
+      // The blob is on disk; make sure the rows below can be written.
+      await storageGuard.enforceReserve('post-write');
+
       const { result: uploadResult, error: uploadResultDetailsError } = await withError(
         service.saveResultDetails(resultID, result.details, result.fileSize)
       );
@@ -194,7 +209,7 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
       );
 
       if (reportError) {
-        return reply.status(400).send({
+        return reply.status(reportError instanceof InsufficientStorageError ? 507 : 400).send({
           error: `failed to generate report: ${reportError.message}`,
         });
       }

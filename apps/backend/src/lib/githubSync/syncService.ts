@@ -7,6 +7,7 @@ import type { GithubSyncRunOutcome, SyncProgress } from '@playwright-reports/sha
 import { serveReportRoute } from '../constants.js';
 import { githubSyncDb, reportDb } from '../service/db/index.js';
 import { processReportOrRollback, retentionCutoff } from '../service/index.js';
+import { InsufficientStorageError, storageGuard } from '../service/storageGuard.js';
 import { storage } from '../storage/index.js';
 import { withError } from '../withError.js';
 import type { GithubSyncConfigResolved } from './configService.js';
@@ -522,12 +523,20 @@ async function uploadArtifactFromTmp(args: {
       title: args.title,
     };
 
+    // The artifact is extracted into the data folder at roughly its zip size.
+    const capacity = await storageGuard.ensureCapacity(args.artifact.size_in_bytes);
+    if (!capacity.ok) {
+      throw new InsufficientStorageError(capacity.error ?? 'Insufficient storage.');
+    }
+
     const { report } = await storage.uploadReportFromZipFile(
       reportId,
       args.zipPath,
       metadata,
       args.onUploadProgress
     );
+    // The report is on disk; make sure the rows below can be written.
+    await storageGuard.enforceReserve('post-write', [reportId]);
     reportDb.onCreated(report);
     await processReportOrRollback(report);
 

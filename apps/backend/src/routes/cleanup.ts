@@ -1,8 +1,14 @@
-import { CAPABILITIES } from '@playwright-reports/shared';
+import { CAPABILITIES, STORAGE_TYPES, type TraceCleanupResult } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { CleanupConfirmRequestSchema, CleanupEstimatesQuerySchema } from '../lib/schemas/index.js';
+import { env } from '../config/env.js';
+import {
+  CleanupConfirmRequestSchema,
+  CleanupEstimatesQuerySchema,
+  CleanupNowRequestSchema,
+} from '../lib/schemas/index.js';
 import { cronService } from '../lib/service/cron.js';
 import { service } from '../lib/service/index.js';
+import { storageGuard } from '../lib/service/storageGuard.js';
 import { ValidationError, validateSchema } from '../lib/validation/index.js';
 import { authorize } from './auth.js';
 
@@ -41,6 +47,26 @@ export async function registerCleanupRoutes(fastify: FastifyInstance) {
         return { success: true };
       } catch (error) {
         return badRequest(reply, error, 'cleanup confirm');
+      }
+    }
+  );
+
+  // Removes traces from the oldest reports on demand, guard setting aside.
+  fastify.post(
+    '/api/config/cleanup-now',
+    { preHandler: authorize(CAPABILITIES.configServer) },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      if (env.DATA_STORAGE !== STORAGE_TYPES.FILESYSTEM) {
+        return reply
+          .status(400)
+          .send({ success: false, error: 'Traces can only be cleaned up on local disk storage.' });
+      }
+      try {
+        const { minFreePercent } = validateSchema(CleanupNowRequestSchema, request.body ?? {});
+        const result: TraceCleanupResult = await storageGuard.cleanupNow(minFreePercent);
+        return { success: true, result };
+      } catch (error) {
+        return badRequest(reply, error, 'cleanup now');
       }
     }
   );

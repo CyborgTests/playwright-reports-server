@@ -120,6 +120,61 @@ export interface CleanupEstimate {
   analyses?: number;
 }
 
+/**
+ * Free-space guard. Unlike the age rules above it reacts to how full the data
+ * volume is: when space runs low it removes traces from the oldest reports.
+ * Local disk storage only.
+ */
+export interface StorageGuardConfig {
+  enabled: boolean;
+  /** Share of the volume to keep free, in whole percent. */
+  minFreePercent: number;
+}
+
+export const STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT = 5;
+export const STORAGE_GUARD_MIN_FREE_PERCENT = { min: 1, max: 90 } as const;
+
+/** Fills in defaults and rejects out-of-range values from hand-edited config rows. */
+export function resolveStorageGuard(
+  config: { storageGuard?: Partial<StorageGuardConfig> | null } | null | undefined
+): StorageGuardConfig {
+  const stored = config?.storageGuard;
+  const percent = stored?.minFreePercent;
+  return {
+    enabled: stored?.enabled === true,
+    minFreePercent:
+      typeof percent === 'number' &&
+      Number.isInteger(percent) &&
+      percent >= STORAGE_GUARD_MIN_FREE_PERCENT.min &&
+      percent <= STORAGE_GUARD_MIN_FREE_PERCENT.max
+        ? percent
+        : STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT,
+  };
+}
+
+export type TraceCleanupTrigger = 'pre-upload' | 'post-write' | 'schedule' | 'manual' | 'boot';
+
+export interface RemovedTraces {
+  reportID: string;
+  freedBytes: number;
+}
+
+export interface TraceCleanupResult {
+  trigger: TraceCleanupTrigger;
+  freeBeforeBytes: number;
+  freeAfterBytes: number;
+  totalBytes: number;
+  /** Free space the cleanup aimed for. */
+  targetBytes: number;
+  /** Reports whose traces were removed, oldest first. */
+  removed: RemovedTraces[];
+  freedBytes: number;
+  /** Traces ran out before the target was reached. */
+  exhausted: boolean;
+  /** Reports whose traces could not be removed. */
+  failed: number;
+}
+
 export interface CleanupWindowIssue {
   field: CleanupDaysKey;
   message: string;

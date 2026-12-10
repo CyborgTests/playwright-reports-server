@@ -41,6 +41,7 @@ import {
 } from '../lib/service/db/index.js';
 import { processReportOrRollback, service } from '../lib/service/index.js';
 import { compareReports } from '../lib/service/reportCompare.js';
+import { InsufficientStorageError, storageGuard } from '../lib/service/storageGuard.js';
 import { attachmentKindOf } from '../lib/storage/attachments.js';
 import { storage } from '../lib/storage/index.js';
 import { ValidationError, validateSchema } from '../lib/validation/index.js';
@@ -454,6 +455,10 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
           if (error) {
             console.error(`[routes] generate report error:`, error.message);
 
+            if (error instanceof InsufficientStorageError) {
+              return reply.status(507).send({ error: error.message });
+            }
+
             if (
               error instanceof Error &&
               error.message.includes('ENOENT: no such file or directory')
@@ -768,6 +773,15 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
       const parts = request.parts();
       const reportId = randomUUID();
 
+      // A report lands on disk roughly as large as the zip it arrives in.
+      const incomingBytes = Number.parseInt(String(request.headers['content-length'] || ''), 10);
+      const capacity = await storageGuard.ensureCapacity(
+        Number.isFinite(incomingBytes) ? incomingBytes : 0
+      );
+      if (!capacity.ok) {
+        return reply.status(507).send({ error: capacity.error });
+      }
+
       try {
         for await (const part of parts) {
           if (part.type === 'field' && part.fieldname === 'metadata') {
@@ -799,6 +813,8 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
             }
 
             const report = uploaded.report;
+            // The report is on disk; make sure the rows below can be written.
+            await storageGuard.enforceReserve('post-write', [reportId]);
             reportDb.onCreated(report);
             await processReportOrRollback(report);
 

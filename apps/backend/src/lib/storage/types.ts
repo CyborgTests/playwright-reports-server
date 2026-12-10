@@ -108,6 +108,8 @@ export type AttachmentSizes = Partial<
 export interface AttachmentDeleteResult {
   freed: number;
   failed: number;
+  /** Entries that were actually deleted; 0 when the report had none of the requested kinds. */
+  removed: number;
 }
 export interface StorageEntry {
   key: string;

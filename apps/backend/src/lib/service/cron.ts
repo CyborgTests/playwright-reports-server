@@ -9,6 +9,7 @@ import {
   type CronConfig,
   cleanupDays,
   isCleanupConfirmed,
+  resolveStorageGuard,
   STORAGE_TYPES,
 } from '@playwright-reports/shared';
 import { Cron } from 'croner';
@@ -26,6 +27,7 @@ import {
   sessionsDb,
 } from './db/index.js';
 import { retentionCutoff, service } from './index.js';
+import { storageGuard } from './storageGuard.js';
 
 // Shared croner behavioural policy: `unref` so jobs never block process exit,
 // `protect` so an overrun is skipped rather than overlapped. Logging/naming stays
@@ -181,6 +183,17 @@ export class CronService {
         task: async () => {
           await service.reconcileStorageSizes();
         },
+      },
+      {
+        // Uploads check the volume as they land; this catches everything else
+        // that slowly eats a local disk. Object storage has no capacity to guard.
+        name: 'storage-guard',
+        expression: CronService.STORAGE_GUARD_SCHEDULE,
+        timeoutMs: CronService.STORAGE_GUARD_TIMEOUT_MS,
+        task: async () => {
+          await storageGuard.enforceReserve('schedule');
+        },
+        enabled: !usesObjectStorage && resolveStorageGuard(cfg).enabled,
       },
       {
         // Auth GC only runs when auth is enabled - open mode must not touch auth tables.
@@ -421,6 +434,8 @@ export class CronService {
   private static readonly NOTIFICATION_LOG_TIMEOUT_MS = 5 * 60 * 1000; // 5m, single DB delete
   private static readonly DB_MAINTENANCE_TIMEOUT_MS = 10 * 60 * 1000; // 10m, vacuum + checkpoint
   private static readonly STORAGE_RECONCILE_TIMEOUT_MS = 30 * 60 * 1000; // 30m, N HEAD checks
+  private static readonly STORAGE_GUARD_SCHEDULE = '*/30 * * * *';
+  private static readonly STORAGE_GUARD_TIMEOUT_MS = 30 * 60 * 1000; // 30m, one report at a time
   private static readonly AUTH_GC_TIMEOUT_MS = 5 * 60 * 1000; // 5m, a few DB deletes
   private static readonly STOP_DEADLINE_MS = 30 * 1000;
 }

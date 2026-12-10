@@ -1,4 +1,4 @@
-import { stat, statfs } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PassThrough } from 'node:stream';
 import {
@@ -33,6 +33,7 @@ import {
 } from '../storage/index.js';
 import { getPresignedUploadUrl, uploadResult } from '../storage/resultUpload.js';
 import type { Report, ReportHistory } from '../storage/types.js';
+import { measureVolume } from '../storage/volume.js';
 import { processWithConcurrency } from '../utils/semaphore.js';
 import { withError } from '../withError.js';
 import { invalidateAnalyticsCache } from './analytics.js';
@@ -48,6 +49,7 @@ import {
 import { type CleanupCursor, cursorOf, type ReportStorageRow } from './db/reports.sqlite.js';
 import { lifecycle } from './lifecycle.js';
 import { dispatchReportUploaded } from './notifications/dispatcher.js';
+import { InsufficientStorageError, storageGuard } from './storageGuard.js';
 import { testManagementService } from './test-management/index.js';
 
 export const CLEANUP_BATCH_SIZE = 200;
@@ -201,7 +203,18 @@ class Service {
       playwrightVersion: version ?? '',
     };
 
+    // Every result's attachments are copied into the generated report.
+    const { result: sources } = await withError(Promise.resolve(resultDb.getByIDs(resultsIds)));
+    const capacity = await storageGuard.ensureCapacity(
+      sources?.reduce((total, result) => total + result.sizeBytes, 0) ?? 0
+    );
+    if (!capacity.ok) {
+      throw new InsufficientStorageError(capacity.error ?? 'Insufficient storage.');
+    }
+
     const { reportId, report } = await storage.generateReport(resultsIds, metadataWithVersion);
+    // The report's attachments are on disk now; make sure the rows below can be written.
+    await storageGuard.enforceReserve('post-write', [reportId]);
 
     const rollbackStorage = async (reason: string): Promise<void> => {
       console.error(`[service] generateReport - rolling back storage for ${reportId}: ${reason}`);
@@ -363,14 +376,7 @@ class Service {
     const results = resultDb.getStorageInfo();
     const dbBytes = await dataDbFileBytes();
     const dataBytes = reports.totalSizeBytes + results.totalSizeBytes + dbBytes;
-
-    let availableSizeinMB = 'Unlimited';
-    try {
-      const fsStat = await statfs(DATA_FOLDER);
-      availableSizeinMB = bytesToString(fsStat.bsize * fsStat.bavail);
-    } catch {
-      // statfs unavailable on some mounts - leave "Unlimited"
-    }
+    const volume = await measureVolume();
 
     return {
       version: APP_VERSION,
@@ -379,7 +385,10 @@ class Service {
       resultsFolderSizeinMB: bytesToString(results.totalSizeBytes),
       numOfReports: reports.count,
       reportsFolderSizeinMB: bytesToString(reports.totalSizeBytes),
-      availableSizeinMB,
+      // statfs is unavailable on some mounts - there is no volume to report then.
+      availableSizeinMB: volume ? bytesToString(volume.freeBytes) : 'Unlimited',
+      availableBytes: volume?.freeBytes ?? null,
+      totalBytes: volume?.totalBytes ?? null,
     };
   }
 

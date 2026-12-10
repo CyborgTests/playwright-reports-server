@@ -4,6 +4,7 @@ import {
   normalizeEnvironment,
   type ReportStats,
 } from '@playwright-reports/shared';
+import type { Database as SqliteDb } from 'better-sqlite3';
 import { type ExpressionBuilder, type SelectQueryBuilder, sql } from 'kysely';
 import { defaultProjectName, serveReportRoute } from '../../constants.js';
 import type {
@@ -54,10 +55,11 @@ const DELETED_COLUMN: Record<AttachmentCleanupKind, keyof ArtifactState> = {
   screenshot: 'screenshotsDeletedAt',
 };
 
+const NOT_OPEN_REGRESSION =
+  'reportID NOT IN (SELECT regressedAtReportId FROM regressions WHERE recoveredAtReportId IS NULL)';
+
 const EXPIRED_EXCEPT_OPEN_REGRESSIONS = `createdAt < ?
-   AND reportID NOT IN (
-     SELECT regressedAtReportId FROM regressions WHERE recoveredAtReportId IS NULL
-   )`;
+   AND ${NOT_OPEN_REGRESSION}`;
 
 const AFTER_CURSOR = 'AND (createdAt, reportID) > (?, ?)';
 
@@ -82,6 +84,44 @@ export const cursorOf = (rows: CleanupCursor[]): CleanupCursor | null =>
   rows.length > 0
     ? { createdAt: rows[rows.length - 1].createdAt, reportID: rows[rows.length - 1].reportID }
     : null;
+
+const HAS_TRACES = hasAttachmentsOfKind('trace');
+const TRACES_PRESENT = `${NOT_OPEN_REGRESSION} AND tracesDeletedAt IS NULL AND artifactsMissingAt IS NULL AND ${HAS_TRACES}`;
+
+/**
+ * Reports that still carry traces, oldest first. A module-level function rather than
+ * a method so the boot-time recovery can run it against a snapshot copy of the
+ * database while the real one can't be opened.
+ */
+export function selectTraceCleanupCandidates(
+  db: SqliteDb,
+  limit: number,
+  after: CleanupCursor | null = null,
+  exclude: string[] = []
+): CleanupCandidate[] {
+  const excluded = exclude.filter(Boolean);
+  const placeholders = excluded.map(() => '?').join(', ');
+  return db
+    .prepare(
+      `SELECT reportID, storagePath, createdAt FROM reports
+       WHERE ${TRACES_PRESENT}
+         ${placeholders ? `AND reportID NOT IN (${placeholders})` : ''}
+         ${AFTER_CURSOR}
+       ORDER BY createdAt ASC, reportID ASC LIMIT ?`
+    )
+    .all(...excluded, ...cursorParams(after), limit) as CleanupCandidate[];
+}
+
+/** Bytes the storage guard could still free; `unmeasured` reports may hold traces not counted in `bytes`. */
+export function selectTraceBytes(db: SqliteDb): { bytes: number; unmeasured: number } {
+  return db
+    .prepare(
+      `SELECT COALESCE(SUM(json_extract(attachmentSizes, '$.trace.bytes')), 0) AS bytes,
+              COALESCE(SUM(CASE WHEN attachmentSizes IS NULL THEN 1 ELSE 0 END), 0) AS unmeasured
+       FROM reports WHERE ${TRACES_PRESENT}`
+    )
+    .get() as { bytes: number; unmeasured: number };
+}
 
 export function removedAttachmentKinds(state: ArtifactState): AttachmentCleanupKind[] {
   return ATTACHMENT_CLEANUP_KINDS.filter((kind) => state[DELETED_COLUMN[kind]] !== null);
@@ -878,6 +918,18 @@ export class ReportDatabase {
          ORDER BY createdAt ASC, reportID ASC LIMIT ?`
       )
       .all(cutoffISO, ...cursorParams(after), limit) as CleanupCandidate[];
+  }
+
+  public getOldestTraceCandidates(
+    limit: number,
+    after: CleanupCursor | null = null,
+    exclude: string[] = []
+  ): CleanupCandidate[] {
+    return selectTraceCleanupCandidates(this.db, limit, after, exclude);
+  }
+
+  public getTraceBytes(): { bytes: number; unmeasured: number } {
+    return selectTraceBytes(this.db);
   }
 
   public markAttachmentDeleted(
