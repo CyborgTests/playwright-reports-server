@@ -546,7 +546,7 @@ export async function extractFailureEvidence(
   if (test.testId) {
     const payload = await loadReportPayload(reportId, storagePath);
     if (payload) {
-      const slice = extractFromReportPayload(payload, test.testId);
+      const slice = await extractFromReportPayload(payload, test.testId);
       if (slice) {
         if (slice.richestError?.message) {
           payloadMessage = slice.richestError.message;
