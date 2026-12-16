@@ -49,7 +49,9 @@ export default defineConfig({
   /* Run your local dev server before starting the tests */
   webServer: {
     command: 'npm run dev',
-    url: 'http://localhost:3001/api/info',
+    // Wait for the Vite dev server: it proxies /api to the backend, so this
+    // returns 200 only once BOTH frontend (:3000) and backend (:3001) are up.
+    url: 'http://localhost:3000/api/info',
     reuseExistingServer: process.env.CI !== 'true',
     timeout: 120000,
     stdout: 'pipe',
