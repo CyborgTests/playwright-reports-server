@@ -237,17 +237,33 @@ function SetupCard({ onDone }: { onDone: () => Promise<void> }) {
   const [apiToken, setApiToken] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string; field?: string }>({ message: '' });
   const [submitting, setSubmitting] = useState(false);
+  const errorText = (
+    <p id="setup-error" role="alert" className="text-sm text-destructive animate-fade-in">
+      {error.message}
+    </p>
+  );
+  const errorProps = (field: string) =>
+    error.field === field
+      ? { className: 'border-destructive', 'aria-invalid': true, 'aria-describedby': 'setup-error' }
+      : {};
+
+  // After render, so the input already points at the message when it gets focus.
+  useEffect(() => {
+    if (!error.field) return;
+    const id = error.field === 'apiToken' ? 'api-token' : `setup-${error.field}`;
+    document.getElementById(id)?.focus();
+  }, [error]);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (submitting) return;
     setSubmitting(true);
-    setError('');
+    setError({ message: '' });
     const created = await setupAdmin(apiToken, username, password);
     if (!created.ok) {
-      setError(created.error ?? 'Setup failed');
+      setError({ message: created.error ?? 'Setup failed', field: created.field });
       setSubmitting(false);
       return;
     }
@@ -256,7 +272,7 @@ function SetupCard({ onDone }: { onDone: () => Promise<void> }) {
     if (signedIn.ok) {
       await onDone();
     } else {
-      setError('Admin created. Please sign in.');
+      setError({ message: 'Admin created. Please sign in.' });
       setSubmitting(false);
     }
   };
@@ -284,7 +300,9 @@ function SetupCard({ onDone }: { onDone: () => Promise<void> }) {
                 value={apiToken}
                 onChange={(e) => setApiToken(e.target.value)}
                 placeholder="API_TOKEN"
+                {...errorProps('apiToken')}
               />
+              {error.field === 'apiToken' && errorText}
             </div>
             <div className="space-y-2">
               <Label htmlFor="setup-username">Admin username</Label>
@@ -293,7 +311,9 @@ function SetupCard({ onDone }: { onDone: () => Promise<void> }) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 autoComplete="username"
+                {...errorProps('username')}
               />
+              {error.field === 'username' && errorText}
             </div>
             <div className="space-y-2">
               <Label htmlFor="setup-password">Admin password</Label>
@@ -303,10 +323,11 @@ function SetupCard({ onDone }: { onDone: () => Promise<void> }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password"
-                className={error ? 'border-destructive' : ''}
+                {...errorProps('password')}
               />
-              {error && <p className="text-sm text-destructive animate-fade-in">{error}</p>}
+              {error.field === 'password' && errorText}
             </div>
+            {!error.field && error.message && errorText}
           </CardContent>
           <CardFooter className="pt-4">
             <Button type="submit" className="w-full" size="lg" disabled={submitting}>

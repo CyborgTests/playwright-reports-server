@@ -112,11 +112,14 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
       return reply.code(400).send({
         success: false,
         error: parsed.error.issues[0]?.message ?? 'Invalid setup payload',
+        field: parsed.error.issues[0]?.path[0],
       });
     }
     const { apiToken, username, password } = parsed.data;
     if (!env.API_TOKEN || !safeEqual(apiToken, env.API_TOKEN)) {
-      return reply.code(403).send({ success: false, error: 'Invalid setup token' });
+      return reply
+        .code(403)
+        .send({ success: false, error: 'Invalid setup token', field: 'apiToken' });
     }
 
     const passwordHash = await hashPassword(password);
