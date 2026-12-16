@@ -12,6 +12,7 @@ import {
   scheduleVariableNames,
 } from '@playwright-reports/shared';
 import { useEffect, useMemo, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -59,7 +60,7 @@ const EVENT_CONDITION_LABELS: Record<EventCondition, string> = {
 function newEventRule(channelType: ChannelType): EventRule {
   const condition: EventCondition = 'has_failures';
   return {
-    id: crypto.randomUUID(),
+    id: uuidv4(),
     kind: 'event',
     enabled: true,
     event: 'report_uploaded',
@@ -72,7 +73,7 @@ function newEventRule(channelType: ChannelType): EventRule {
 function newScheduleRule(channelType: ChannelType): ScheduleRule {
   const condition: ScheduleCondition = 'always';
   return {
-    id: crypto.randomUUID(),
+    id: uuidv4(),
     kind: 'schedule',
     enabled: true,
     cadence: 'daily',
