@@ -6,6 +6,7 @@ on:
       - "packages/shared/**"
       - "apps/frontend/**"
       - "apps/backend/**"
+      - "tests/**"
       - ".github/workflows/pull_request.yml"
 
 concurrency:
