@@ -79,6 +79,16 @@ const reportErrorSchema = {
   additionalProperties: true,
 };
 
+const reportUploadResponseSchema = {
+  type: 'object',
+  required: ['reportId', 'reportUrl', 'metadata'],
+  properties: {
+    reportId: { type: 'string' },
+    reportUrl: { type: 'string' },
+    metadata: { type: 'object', additionalProperties: true },
+  },
+};
+
 const regressionTestRefSchema = {
   type: 'object',
   required: ['testId', 'fileId', 'project', 'title', 'filePath'],
@@ -689,169 +699,198 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
       }
     );
 
-    fastify.get('/api/report/:id/export.pdf', async (request, reply) => {
-      try {
-        const params = validateSchema(GetReportParamsSchema, request.params);
-        const query = validateSchema(ExportReportPdfQuerySchema, request.query);
-        const { result: report, error } = await withError(service.getReport(params.id));
-        if (error || !report) {
-          return reply.status(404).send({ error: error?.message ?? 'Report not found' });
-        }
-
-        const wantScreenshots = query.screenshots === '1';
-        const wantAnalysis = query.analysis === '1';
-        const reportExtras = report as unknown as {
-          duration?: number;
-          metadata?: ReportMetadataExtras;
-        };
-        const meta = reportExtras.metadata ?? {};
-        const stats = {
-          total: report.stats?.total ?? 0,
-          expected: report.stats?.expected ?? 0,
-          unexpected: report.stats?.unexpected ?? 0,
-          flaky: report.stats?.flaky ?? 0,
-          skipped: report.stats?.skipped ?? 0,
-        };
-        const passDenominator = stats.expected + stats.unexpected + stats.flaky;
-        const passRate = passDenominator > 0 ? (stats.expected / passDenominator) * 100 : null;
-
-        const testMeta = new Map<string, { title: string; file: string }>();
-        const allTests: PdfTestRow[] = [];
-        for (const file of report.files ?? []) {
-          for (const test of file.tests) {
-            testMeta.set(test.testId, { title: test.title, file: file.fileName });
-            allTests.push({
-              title: test.title,
-              file: file.fileName,
-              outcome: test.outcome,
-              durationMs: test.duration,
-            });
+    fastify.get(
+      '/api/report/:id/export.pdf',
+      {
+        schema: {
+          tags: ['Reports'],
+          summary: 'Export a report as PDF',
+          security: reportSecurity,
+          params: z.toJSONSchema(GetReportParamsSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          querystring: z.toJSONSchema(ExportReportPdfQuerySchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          produces: ['application/pdf'],
+          response: {
+            200: { type: 'string', format: 'binary' },
+            400: reportErrorSchema,
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            404: reportErrorSchema,
+            500: reportErrorSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        try {
+          const params = validateSchema(GetReportParamsSchema, request.params);
+          const query = validateSchema(ExportReportPdfQuerySchema, request.query);
+          const { result: report, error } = await withError(service.getReport(params.id));
+          if (error || !report) {
+            return reply.status(404).send({ error: error?.message ?? 'Report not found' });
           }
-        }
-        allTests.sort((a, b) => a.outcome.localeCompare(b.outcome) || a.file.localeCompare(b.file));
 
-        const seen = new Set<string>();
-        const failures: PdfFailureCard[] = [];
-        for (const run of testDb.getTestRunsByReport(params.id)) {
-          if (seen.has(run.testId)) continue;
-          seen.add(run.testId);
-          if (!isFailingOutcome(run.outcome)) continue;
-
-          const details = parseFailureDetails(run.failureDetails);
-          const fallback = testMeta.get(run.testId);
-          const specFile = fallback?.file ?? details?.location?.file ?? details?.filePath ?? '';
-          const line = details?.location?.line;
-          const location = specFile && line != null ? `${specFile}:${line}` : specFile;
-
-          const card: PdfFailureCard = {
-            testId: run.testId,
-            title: fallback?.title ?? run.testId,
-            location,
-            outcome: run.outcome,
-            durationMs: run.duration,
-            category: run.failureCategory,
-            errorMessage: details?.message || undefined,
+          const wantScreenshots = query.screenshots === '1';
+          const wantAnalysis = query.analysis === '1';
+          const reportExtras = report as unknown as {
+            duration?: number;
+            metadata?: ReportMetadataExtras;
           };
+          const meta = reportExtras.metadata ?? {};
+          const stats = {
+            total: report.stats?.total ?? 0,
+            expected: report.stats?.expected ?? 0,
+            unexpected: report.stats?.unexpected ?? 0,
+            flaky: report.stats?.flaky ?? 0,
+            skipped: report.stats?.skipped ?? 0,
+          };
+          const passDenominator = stats.expected + stats.unexpected + stats.flaky;
+          const passRate = passDenominator > 0 ? (stats.expected / passDenominator) * 100 : null;
 
-          if (wantAnalysis) {
-            const analysis = testAnalysisDb.getByTestAndReport(run.testId, params.id);
-            if (analysis?.analysis) {
-              card.analysis = { text: analysis.analysis, model: analysis.model ?? 'unknown' };
+          const testMeta = new Map<string, { title: string; file: string }>();
+          const allTests: PdfTestRow[] = [];
+          for (const file of report.files ?? []) {
+            for (const test of file.tests) {
+              testMeta.set(test.testId, { title: test.title, file: file.fileName });
+              allTests.push({
+                title: test.title,
+                file: file.fileName,
+                outcome: test.outcome,
+                durationMs: test.duration,
+              });
             }
           }
+          allTests.sort(
+            (a, b) => a.outcome.localeCompare(b.outcome) || a.file.localeCompare(b.file)
+          );
 
-          if (wantScreenshots) {
-            const shot = details?.attachments?.find(
-              (attachment) =>
-                /image\/(png|jpe?g)/i.test(attachment.contentType) &&
-                /screenshot/i.test(attachment.name)
-            );
-            if (shot) {
-              const file = await storage.readFile(`${params.id}/${shot.path}`, shot.contentType);
-              if (file) {
-                card.screenshot = {
-                  data: await streamToBuffer(file.body),
-                  contentType: shot.contentType,
+          const seen = new Set<string>();
+          const failures: PdfFailureCard[] = [];
+          for (const run of testDb.getTestRunsByReport(params.id)) {
+            if (seen.has(run.testId)) continue;
+            seen.add(run.testId);
+            if (!isFailingOutcome(run.outcome)) continue;
+
+            const details = parseFailureDetails(run.failureDetails);
+            const fallback = testMeta.get(run.testId);
+            const specFile = fallback?.file ?? details?.location?.file ?? details?.filePath ?? '';
+            const line = details?.location?.line;
+            const location = specFile && line != null ? `${specFile}:${line}` : specFile;
+
+            const card: PdfFailureCard = {
+              testId: run.testId,
+              title: fallback?.title ?? run.testId,
+              location,
+              outcome: run.outcome,
+              durationMs: run.duration,
+              category: run.failureCategory,
+              errorMessage: details?.message || undefined,
+            };
+
+            if (wantAnalysis) {
+              const analysis = testAnalysisDb.getByTestAndReport(run.testId, params.id);
+              if (analysis?.analysis) {
+                card.analysis = { text: analysis.analysis, model: analysis.model ?? 'unknown' };
+              }
+            }
+
+            if (wantScreenshots) {
+              const shot = details?.attachments?.find(
+                (attachment) =>
+                  /image\/(png|jpe?g)/i.test(attachment.contentType) &&
+                  /screenshot/i.test(attachment.name)
+              );
+              if (shot) {
+                const file = await storage.readFile(`${params.id}/${shot.path}`, shot.contentType);
+                if (file) {
+                  card.screenshot = {
+                    data: await streamToBuffer(file.body),
+                    contentType: shot.contentType,
+                  };
+                }
+              }
+            }
+
+            failures.push(card);
+          }
+
+          let diff: PdfDiff | null = null;
+          if (query.compare) {
+            const baselineId = COMPARE_KEYWORDS.has(query.compare.toLowerCase())
+              ? report.previousReportId
+              : query.compare;
+            if (baselineId) {
+              const { result: compared } = compareReports(baselineId, params.id);
+              if (compared) {
+                diff = {
+                  baselineDisplayNumber: compared.reportA.displayNumber,
+                  baselineTitle: compared.reportA.title,
+                  baselineCreatedAt: compared.reportA.createdAt,
+                  newlyFailed: compared.newlyFailed.map((e) => ({
+                    title: e.title,
+                    file: e.filePath,
+                  })),
+                  fixed: compared.fixed.map((e) => ({ title: e.title, file: e.filePath })),
+                  stillFailing: compared.stillFailing.map((e) => ({
+                    title: e.title,
+                    file: e.filePath,
+                  })),
                 };
               }
             }
           }
 
-          failures.push(card);
-        }
+          const baseUrl = `${request.protocol}://${request.headers.host ?? ''}`;
+          const summary = wantAnalysis ? failureSummaryDb.getSummary(params.id) : null;
 
-        let diff: PdfDiff | null = null;
-        if (query.compare) {
-          const baselineId = COMPARE_KEYWORDS.has(query.compare.toLowerCase())
-            ? report.previousReportId
-            : query.compare;
-          if (baselineId) {
-            const { result: compared } = compareReports(baselineId, params.id);
-            if (compared) {
-              diff = {
-                baselineDisplayNumber: compared.reportA.displayNumber,
-                baselineTitle: compared.reportA.title,
-                baselineCreatedAt: compared.reportA.createdAt,
-                newlyFailed: compared.newlyFailed.map((e) => ({
-                  title: e.title,
-                  file: e.filePath,
-                })),
-                fixed: compared.fixed.map((e) => ({ title: e.title, file: e.filePath })),
-                stillFailing: compared.stillFailing.map((e) => ({
-                  title: e.title,
-                  file: e.filePath,
-                })),
-              };
-            }
+          const pdf = await buildReportPdf({
+            report: {
+              reportID: report.reportID,
+              project: report.project,
+              title: report.title,
+              displayNumber: report.displayNumber,
+              createdAt: report.createdAt,
+              durationMs: reportExtras.duration,
+              stats,
+              passRate,
+              gitShortHash: meta.gitCommit?.shortHash,
+              gitBranch: meta.gitCommit?.branch,
+              gitSubject: meta.gitCommit?.subject,
+              ciBuildHref: meta.ci?.buildHref,
+              playwrightVersion: meta.playwrightVersion,
+            },
+            failures,
+            allTests: query.scope === 'all' ? allTests : undefined,
+            structured: summary?.llmSummaryStructured ?? null,
+            categories: summary?.categories,
+            llmModel: summary?.llmModel,
+            diff,
+            baseUrl,
+            generatedAt: new Date().toISOString(),
+            onePerPage: query.onePerPage === '1',
+          });
+
+          const safeProject = report.project.replace(/[^a-zA-Z0-9._-]+/g, '-');
+          const stamp = report.createdAt.slice(0, 10).replace(/-/g, '');
+          const filename = `${safeProject}-${report.displayNumber ?? report.reportID.slice(0, 8)}-${stamp}.pdf`;
+
+          return reply
+            .header('Content-Type', 'application/pdf')
+            .header('Content-Disposition', `attachment; filename="${filename}"`)
+            .send(Buffer.from(pdf));
+        } catch (caught) {
+          if (caught instanceof ValidationError) {
+            return reply.status(400).send({ error: caught.message, details: caught.details });
           }
+          console.error('[routes] export report pdf error:', caught);
+          return reply.status(500).send({ error: 'Internal server error' });
         }
-
-        const baseUrl = `${request.protocol}://${request.headers.host ?? ''}`;
-        const summary = wantAnalysis ? failureSummaryDb.getSummary(params.id) : null;
-
-        const pdf = await buildReportPdf({
-          report: {
-            reportID: report.reportID,
-            project: report.project,
-            title: report.title,
-            displayNumber: report.displayNumber,
-            createdAt: report.createdAt,
-            durationMs: reportExtras.duration,
-            stats,
-            passRate,
-            gitShortHash: meta.gitCommit?.shortHash,
-            gitBranch: meta.gitCommit?.branch,
-            gitSubject: meta.gitCommit?.subject,
-            ciBuildHref: meta.ci?.buildHref,
-            playwrightVersion: meta.playwrightVersion,
-          },
-          failures,
-          allTests: query.scope === 'all' ? allTests : undefined,
-          structured: summary?.llmSummaryStructured ?? null,
-          categories: summary?.categories,
-          llmModel: summary?.llmModel,
-          diff,
-          baseUrl,
-          generatedAt: new Date().toISOString(),
-          onePerPage: query.onePerPage === '1',
-        });
-
-        const safeProject = report.project.replace(/[^a-zA-Z0-9._-]+/g, '-');
-        const stamp = report.createdAt.slice(0, 10).replace(/-/g, '');
-        const filename = `${safeProject}-${report.displayNumber ?? report.reportID.slice(0, 8)}-${stamp}.pdf`;
-
-        return reply
-          .header('Content-Type', 'application/pdf')
-          .header('Content-Disposition', `attachment; filename="${filename}"`)
-          .send(Buffer.from(pdf));
-      } catch (caught) {
-        if (caught instanceof ValidationError) {
-          return reply.status(400).send({ error: caught.message, details: caught.details });
-        }
-        console.error('[routes] export report pdf error:', caught);
-        return reply.status(500).send({ error: 'Internal server error' });
       }
-    });
+    );
 
     fastify.get(
       '/api/report/projects',
@@ -930,7 +969,25 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
 
     fastify.post(
       '/api/report/generate',
-      { preHandler: authorize(CAPABILITIES.contentReports) },
+      {
+        preHandler: authorize(CAPABILITIES.contentReports),
+        schema: {
+          tags: ['Reports'],
+          summary: 'Generate a report from uploaded results',
+          security: reportSecurity,
+          body: z.toJSONSchema(GenerateReportRequestSchema.omit({ storagePath: true }), {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          response: {
+            200: reportUploadResponseSchema,
+            400: reportErrorSchema,
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            404: reportErrorSchema,
+          },
+        },
+      },
       async (request, reply) => {
         try {
           const body = (request.body as { resultsIds?: unknown; [key: string]: unknown }) || {};
@@ -992,7 +1049,34 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
 
     fastify.patch(
       '/api/report/edit',
-      { preHandler: authorize(CAPABILITIES.contentReports) },
+      {
+        preHandler: authorize(CAPABILITIES.contentReports),
+        schema: {
+          tags: ['Reports'],
+          summary: 'Edit report metadata',
+          security: reportSecurity,
+          body: z.toJSONSchema(EditReportsRequestSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['message', 'reportsIds', 'updated'],
+              properties: {
+                message: { type: 'string' },
+                reportsIds: { type: 'array', items: { type: 'string' } },
+                updated: { type: 'integer' },
+              },
+            },
+            400: reportErrorSchema,
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            404: reportErrorSchema,
+            500: reportErrorSchema,
+          },
+        },
+      },
       async (request, reply) => {
         try {
           const validatedBody = validateSchema(EditReportsRequestSchema, request.body ?? {});
@@ -1034,7 +1118,32 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
 
     fastify.delete(
       '/api/report/delete',
-      { preHandler: authorize(CAPABILITIES.contentReports) },
+      {
+        preHandler: authorize(CAPABILITIES.contentReports),
+        schema: {
+          tags: ['Reports'],
+          summary: 'Delete reports',
+          security: reportSecurity,
+          body: z.toJSONSchema(DeleteReportsRequestSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['message', 'reportsIds'],
+              properties: {
+                message: { type: 'string' },
+                reportsIds: { type: 'array', items: { type: 'string' } },
+              },
+            },
+            400: reportErrorSchema,
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            404: reportErrorSchema,
+          },
+        },
+      },
       async (request, reply) => {
         try {
           const body = (request.body as { reportsIds?: unknown }) || { reportsIds: [] };
@@ -1260,7 +1369,32 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
 
     fastify.post(
       '/api/report/:id/analyze',
-      { preHandler: authorize(CAPABILITIES.contentLlm) },
+      {
+        preHandler: authorize(CAPABILITIES.contentLlm),
+        schema: {
+          tags: ['Reports'],
+          summary: 'Analyze report failures',
+          security: reportSecurity,
+          params: z.toJSONSchema(GetReportParamsSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['success', 'queued', 'skipped'],
+              properties: {
+                success: { type: 'boolean', enum: [true] },
+                queued: { type: 'integer' },
+                skipped: { type: 'integer' },
+              },
+            },
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            500: reportErrorSchema,
+          },
+        },
+      },
       async (request, reply) => {
         try {
           const { id } = (request as { params: { id: string } }).params;
@@ -1368,66 +1502,95 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
   await fastify.register(async (fastify) => {
     fastify.addHook('preHandler', authorize(CAPABILITIES.contentReports));
 
-    fastify.post('/api/report/upload', async (request, reply) => {
-      let metadata: Record<string, unknown> = {};
-      let fileFound = false;
-      let tempZipPath: string | null = null;
-      const parts = request.parts();
-      const reportId = randomUUID();
+    fastify.post(
+      '/api/report/upload',
+      {
+        schema: {
+          tags: ['Reports'],
+          summary: 'Upload a Playwright report archive',
+          security: reportSecurity,
+          consumes: ['multipart/form-data'],
+          body: {
+            type: 'object',
+            required: ['file'],
+            properties: {
+              file: { type: 'string', format: 'binary' },
+              metadata: {
+                type: 'string',
+                description: 'Optional JSON-encoded report metadata',
+              },
+            },
+          },
+          response: {
+            200: reportUploadResponseSchema,
+            400: reportErrorSchema,
+            401: reportAuthErrorSchema,
+            403: reportAuthErrorSchema,
+            500: reportErrorSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        let metadata: Record<string, unknown> = {};
+        let fileFound = false;
+        let tempZipPath: string | null = null;
+        const parts = request.parts();
+        const reportId = randomUUID();
 
-      try {
-        for await (const part of parts) {
-          if (part.type === 'field' && part.fieldname === 'metadata') {
-            try {
-              metadata = JSON.parse(part.value as string);
-            } catch {
-              // fall through with empty metadata
+        try {
+          for await (const part of parts) {
+            if (part.type === 'field' && part.fieldname === 'metadata') {
+              try {
+                metadata = JSON.parse(part.value as string);
+              } catch {
+                // fall through with empty metadata
+              }
+            } else if (part.type === 'file' && !fileFound) {
+              fileFound = true;
+              const validatedMetadata = validateSchema(
+                UploadReportRequestSchema,
+                metadata
+              ) as Record<string, string | number | undefined>;
+
+              tempZipPath = path.join(os.tmpdir(), `report-upload-${reportId}.zip`);
+              await pipeline(part.file, createWriteStream(tempZipPath));
+
+              const { error: uploadError, result: uploaded } = await withError(
+                storage.uploadReportFromZipFile(reportId, tempZipPath, validatedMetadata)
+              );
+
+              if (uploadError) {
+                throw uploadError;
+              }
+
+              if (!uploaded?.report) {
+                throw new Error('Failed to read uploaded report');
+              }
+
+              const report = uploaded.report;
+              reportDb.onCreated(report);
+              await processReportOrRollback(report);
+
+              const reportUrl = `${serveReportRoute}/${reportId}/index.html`;
+              return { reportId, reportUrl, metadata: validatedMetadata };
             }
-          } else if (part.type === 'file' && !fileFound) {
-            fileFound = true;
-            const validatedMetadata = validateSchema(UploadReportRequestSchema, metadata) as Record<
-              string,
-              string | number | undefined
-            >;
+          }
 
-            tempZipPath = path.join(os.tmpdir(), `report-upload-${reportId}.zip`);
-            await pipeline(part.file, createWriteStream(tempZipPath));
-
-            const { error: uploadError, result: uploaded } = await withError(
-              storage.uploadReportFromZipFile(reportId, tempZipPath, validatedMetadata)
-            );
-
-            if (uploadError) {
-              throw uploadError;
-            }
-
-            if (!uploaded?.report) {
-              throw new Error('Failed to read uploaded report');
-            }
-
-            const report = uploaded.report;
-            reportDb.onCreated(report);
-            await processReportOrRollback(report);
-
-            const reportUrl = `${serveReportRoute}/${reportId}/index.html`;
-            return { reportId, reportUrl, metadata: validatedMetadata };
+          if (!fileFound) {
+            return reply.status(400).send({ error: 'No file uploaded' });
+          }
+        } catch (error) {
+          console.error('[routes] upload report error:', error);
+          const message = error instanceof Error ? error.message : 'Upload failed';
+          return reply.status(500).send({ error: message });
+        } finally {
+          if (tempZipPath) {
+            await fs.unlink(tempZipPath).catch(() => {
+              // ignore: temp file may already be gone if write failed
+            });
           }
         }
-
-        if (!fileFound) {
-          return reply.status(400).send({ error: 'No file uploaded' });
-        }
-      } catch (error) {
-        console.error('[routes] upload report error:', error);
-        const message = error instanceof Error ? error.message : 'Upload failed';
-        return reply.status(500).send({ error: message });
-      } finally {
-        if (tempZipPath) {
-          await fs.unlink(tempZipPath).catch(() => {
-            // ignore: temp file may already be gone if write failed
-          });
-        }
       }
-    });
+    );
   });
 }

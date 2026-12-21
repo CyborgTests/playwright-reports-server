@@ -239,7 +239,32 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
 
     fastify.delete(
       '/api/result/delete',
-      { preHandler: authorize(CAPABILITIES.contentResults) },
+      {
+        preHandler: authorize(CAPABILITIES.contentResults),
+        schema: {
+          tags: ['Results'],
+          summary: 'Delete uploaded results',
+          security: resultSecurity,
+          body: z.toJSONSchema(DeleteResultsRequestSchema, {
+            target: 'openapi-3.0',
+            io: 'input',
+          }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['message', 'resultsIds'],
+              properties: {
+                message: { type: 'string' },
+                resultsIds: { type: 'array', items: { type: 'string' } },
+              },
+            },
+            400: resultErrorSchema,
+            401: resultAuthErrorSchema,
+            403: resultAuthErrorSchema,
+            404: resultErrorSchema,
+          },
+        },
+      },
       async (request, reply) => {
         try {
           const body = (request.body as { resultsIds?: unknown }) || { resultsIds: [] };
@@ -276,84 +301,135 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
   await fastify.register(async (fastify) => {
     fastify.addHook('preHandler', authorize(CAPABILITIES.contentResults));
 
-    fastify.put('/api/result/upload', async (request, reply) => {
-      const resultID = randomUUID();
-      const fileName = `${resultID}.zip`;
+    fastify.put(
+      '/api/result/upload',
+      {
+        schema: {
+          tags: ['Results'],
+          summary: 'Upload a Playwright result archive',
+          security: resultSecurity,
+          querystring: {
+            type: 'object',
+            properties: {
+              fileContentLength: {
+                type: 'string',
+                description: 'Optional file size used to enable direct storage upload',
+              },
+            },
+          },
+          consumes: ['multipart/form-data'],
+          body: {
+            type: 'object',
+            required: ['file'],
+            properties: {
+              file: { type: 'string', format: 'binary' },
+            },
+            additionalProperties: { type: 'string' },
+          },
+          response: {
+            200: {
+              type: 'object',
+              required: ['message', 'data'],
+              properties: {
+                message: { type: 'string' },
+                data: {
+                  type: 'object',
+                  properties: {
+                    generatedReport: { type: 'object', nullable: true },
+                  },
+                  additionalProperties: true,
+                },
+              },
+            },
+            400: resultErrorSchema,
+            401: resultAuthErrorSchema,
+            403: resultAuthErrorSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const resultID = randomUUID();
+        const fileName = `${resultID}.zip`;
 
-      const rollback = async (cause: string) => {
-        const { error: rollbackError } = await withError(service.deleteResults([resultID]));
-        if (rollbackError) {
-          fastify.log.error(
-            { resultID, cause, rollbackError: rollbackError.message },
-            '[upload] rollback after failure left orphan data'
+        const rollback = async (cause: string) => {
+          const { error: rollbackError } = await withError(service.deleteResults([resultID]));
+          if (rollbackError) {
+            fastify.log.error(
+              { resultID, cause, rollbackError: rollbackError.message },
+              '[upload] rollback after failure left orphan data'
+            );
+          }
+        };
+
+        const query = request.query as Record<string, string>;
+        const contentLength = query.fileContentLength || '';
+
+        // When fileContentLength is provided we can hand back a presigned URL for direct upload.
+        const presignedUrl = contentLength ? await service.getPresignedUrl(fileName) : '';
+
+        const filePassThrough = new PassThrough({
+          highWaterMark: DEFAULT_STREAM_CHUNK_SIZE,
+        });
+
+        const { result, error: uploadError } = await withError(
+          processMultipartAndUpload(request, fileName, filePassThrough, {
+            presignedUrl,
+            contentLength,
+          })
+        );
+
+        if (uploadError) {
+          await rollback(`upload failed: ${uploadError.message}`);
+          return reply.status(400).send({
+            error: uploadError.message,
+          });
+        }
+
+        if (!result) {
+          await rollback('upload returned no result data');
+          return reply.status(400).send({ error: 'upload result failed: No result data' });
+        }
+
+        const { result: uploadResult, error: uploadResultDetailsError } = await withError(
+          service.saveResultDetails(resultID, result.details, result.fileSize)
+        );
+
+        if (uploadResultDetailsError) {
+          await rollback(`saveResultDetails failed: ${uploadResultDetailsError.message}`);
+          return reply.status(400).send({
+            error: `upload result details failed: ${uploadResultDetailsError.message}`,
+          });
+        }
+
+        const { result: generatedReport, error: reportError } = await withError(
+          maybeGenerateReport(resultID, result.details)
+        );
+
+        if (reportError) {
+          return reply.status(400).send({
+            error: `failed to generate report: ${reportError.message}`,
+          });
+        }
+
+        if (
+          generatedReport &&
+          typeof generatedReport === 'object' &&
+          'reportId' in generatedReport
+        ) {
+          console.log(
+            `[upload] generated report ${(generatedReport as { reportId: string }).reportId}`
           );
         }
-      };
 
-      const query = request.query as Record<string, string>;
-      const contentLength = query.fileContentLength || '';
-
-      // When fileContentLength is provided we can hand back a presigned URL for direct upload.
-      const presignedUrl = contentLength ? await service.getPresignedUrl(fileName) : '';
-
-      const filePassThrough = new PassThrough({
-        highWaterMark: DEFAULT_STREAM_CHUNK_SIZE,
-      });
-
-      const { result, error: uploadError } = await withError(
-        processMultipartAndUpload(request, fileName, filePassThrough, {
-          presignedUrl,
-          contentLength,
-        })
-      );
-
-      if (uploadError) {
-        await rollback(`upload failed: ${uploadError.message}`);
-        return reply.status(400).send({
-          error: uploadError.message,
+        return reply.status(200).send({
+          message: 'Success',
+          data: {
+            ...uploadResult,
+            generatedReport,
+          },
         });
       }
-
-      if (!result) {
-        await rollback('upload returned no result data');
-        return reply.status(400).send({ error: 'upload result failed: No result data' });
-      }
-
-      const { result: uploadResult, error: uploadResultDetailsError } = await withError(
-        service.saveResultDetails(resultID, result.details, result.fileSize)
-      );
-
-      if (uploadResultDetailsError) {
-        await rollback(`saveResultDetails failed: ${uploadResultDetailsError.message}`);
-        return reply.status(400).send({
-          error: `upload result details failed: ${uploadResultDetailsError.message}`,
-        });
-      }
-
-      const { result: generatedReport, error: reportError } = await withError(
-        maybeGenerateReport(resultID, result.details)
-      );
-
-      if (reportError) {
-        return reply.status(400).send({
-          error: `failed to generate report: ${reportError.message}`,
-        });
-      }
-
-      if (generatedReport && typeof generatedReport === 'object' && 'reportId' in generatedReport) {
-        console.log(
-          `[upload] generated report ${(generatedReport as { reportId: string }).reportId}`
-        );
-      }
-
-      return reply.status(200).send({
-        message: 'Success',
-        data: {
-          ...uploadResult,
-          generatedReport,
-        },
-      });
-    });
+    );
   });
 }
 
