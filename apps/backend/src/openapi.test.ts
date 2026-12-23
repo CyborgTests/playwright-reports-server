@@ -4,10 +4,19 @@ import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import Fastify from 'fastify';
 import { SESSION_COOKIE } from './lib/auth/resolve.js';
-import { registerReportRoutes } from './routes/reports.js';
-import { registerResultRoutes } from './routes/results.js';
+import { documentApiRoute } from './lib/openapi.js';
+import { registerAllApiRoutes } from './routes/index.js';
 import { formatTestsQueryValidationError, registerTestsRoutes } from './routes/tests.js';
 import { APP_VERSION } from './version.js';
+
+type OpenApiOperation = {
+  tags?: string[];
+  summary?: string;
+  responses?: Record<string, { content?: Record<string, unknown> }>;
+  requestBody?: { content: Record<string, unknown> };
+  parameters?: Array<{ name: string }>;
+  security?: unknown;
+};
 
 async function registerOpenApiPlugins(fastify: ReturnType<typeof Fastify>) {
   await fastify.register(fastifySwagger, {
@@ -20,6 +29,7 @@ async function registerOpenApiPlugins(fastify: ReturnType<typeof Fastify>) {
         },
       },
     },
+    transform: documentApiRoute,
     hideUntagged: true,
   });
   await fastify.register(fastifySwaggerUi, { routePrefix: '/documentation' });
@@ -95,71 +105,61 @@ test('OpenAPI serves the tagged tests endpoint with query and auth metadata', as
   }
 });
 
-test('OpenAPI includes documented report and result operations', async () => {
+test('OpenAPI documents every registered API method and path', async () => {
   const fastify = Fastify({ logger: false });
+  const registeredOperations: string[] = [];
+
+  fastify.addHook('onRoute', (route) => {
+    if (!route.url.startsWith('/api/')) return;
+    const methods = Array.isArray(route.method) ? route.method : [route.method];
+    for (const method of methods) {
+      if (method === 'HEAD' || method === 'OPTIONS') continue;
+      const path = route.url.replace(/:([^/]+)/g, '{$1}').replace(/\*/g, '{path}');
+      registeredOperations.push(`${method.toLowerCase()} ${path}`);
+    }
+  });
 
   try {
     await registerOpenApiPlugins(fastify);
-    await registerReportRoutes(fastify);
-    await registerResultRoutes(fastify);
+    await registerAllApiRoutes(fastify);
 
     const response = await fastify.inject('/documentation/json');
     assert.equal(response.statusCode, 200);
 
-    const paths = response.json().paths;
-    const reportOperations = Object.entries(paths).flatMap(([path, pathItem]) =>
-      Object.entries(pathItem as Record<string, { tags?: string[] }>).flatMap(
-        ([method, operation]) =>
-          operation.tags?.includes('Reports') ? [`${method.toUpperCase()} ${path}`] : []
-      )
+    const paths = response.json().paths as Record<string, Record<string, OpenApiOperation>>;
+    const documentedOperations = Object.entries(paths).flatMap(([path, pathItem]) =>
+      Object.keys(pathItem).map((method) => `${method} ${path}`)
     );
-    const resultOperations = Object.entries(paths).flatMap(([path, pathItem]) =>
-      Object.entries(pathItem as Record<string, { tags?: string[] }>).flatMap(
-        ([method, operation]) =>
-          operation.tags?.includes('Results') ? [`${method.toUpperCase()} ${path}`] : []
-      )
-    );
-
-    assert.deepEqual(
-      reportOperations.sort(),
-      [
-        'DELETE /api/report/delete',
-        'GET /api/report/{id}',
-        'GET /api/report/{id}/export.pdf',
-        'GET /api/report/{id}/failure-summary',
-        'GET /api/report/{id}/test/{testId}/failure',
-        'GET /api/report/compare',
-        'GET /api/report/environments',
-        'GET /api/report/list',
-        'GET /api/report/projects',
-        'GET /api/report/tags',
-        'PATCH /api/report/edit',
-        'POST /api/report/{id}/analyze',
-        'POST /api/report/generate',
-        'POST /api/report/upload',
-      ].sort()
-    );
-    assert.deepEqual(
-      resultOperations.sort(),
-      [
-        'DELETE /api/result/delete',
-        'GET /api/result/environments',
-        'GET /api/result/list',
-        'GET /api/result/projects',
-        'GET /api/result/tags',
-        'PUT /api/result/upload',
-      ].sort()
-    );
-    assert.deepEqual(Object.keys(paths['/api/report/upload'].post.requestBody.content), [
+    assert.deepEqual(documentedOperations.sort(), registeredOperations.sort());
+    for (const [path, pathItem] of Object.entries(paths)) {
+      for (const [method, operation] of Object.entries(pathItem)) {
+        assert.ok(operation.tags?.length, `${method.toUpperCase()} ${path} has a tag`);
+        assert.ok(operation.summary, `${method.toUpperCase()} ${path} has a summary`);
+        assert.ok(
+          Object.keys(operation.responses ?? {}).length,
+          `${method.toUpperCase()} ${path} documents a response`
+        );
+      }
+    }
+    assert.deepEqual(Object.keys(paths['/api/report/upload'].post.requestBody?.content ?? {}), [
       'multipart/form-data',
     ]);
-    assert.deepEqual(Object.keys(paths['/api/result/upload'].put.requestBody.content), [
+    assert.deepEqual(Object.keys(paths['/api/result/upload'].put.requestBody?.content ?? {}), [
       'multipart/form-data',
     ]);
     assert.deepEqual(
-      Object.keys(paths['/api/report/{id}/export.pdf'].get.responses['200'].content),
+      Object.keys(paths['/api/report/{id}/export.pdf'].get.responses?.['200']?.content ?? {}),
       ['application/pdf']
     );
+    assert.equal(paths['/api/users/{id}'].patch.parameters?.[0]?.name, 'id');
+    assert.equal(paths['/api/auth/signin'].post.security, undefined);
+    assert.equal(paths['/api/config'].get.security, undefined);
+    assert.deepEqual(paths['/api/config'].patch.security, [
+      { sessionCookie: [] },
+      { bearerAuth: [] },
+    ]);
+    assert.equal(paths['/api/serve/{path}'].get.parameters?.[0]?.name, 'path');
+    assert.deepEqual(paths['/api/keys'].get.security, [{ sessionCookie: [] }, { bearerAuth: [] }]);
   } finally {
     await fastify.close();
   }

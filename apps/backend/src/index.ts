@@ -10,9 +10,10 @@ import Fastify from 'fastify';
 import { env } from './config/env.js';
 import { SESSION_COOKIE } from './lib/auth/resolve.js';
 import { llmAnalysisQueue } from './lib/llm/queue/index.js';
+import { documentApiRoute } from './lib/openapi.js';
 import { lifecycle } from './lib/service/lifecycle.js';
 import { closeAllSseStreams } from './lib/sse.js';
-import { registerApiRoutes } from './routes/index.js';
+import { registerAllApiRoutes } from './routes/index.js';
 import { APP_VERSION } from './version.js';
 
 const logByEnv = {
@@ -52,10 +53,25 @@ async function start() {
         version: APP_VERSION,
       },
       tags: [
+        { name: 'Administration', description: 'Administrative server operations' },
+        { name: 'API Keys', description: 'API key management' },
+        { name: 'Authentication', description: 'Authentication and account sessions' },
+        { name: 'Audit', description: 'Audit event history' },
+        { name: 'CLI', description: 'Endpoints consumed by the command-line client' },
+        { name: 'Configuration', description: 'Server and integration configuration' },
+        { name: 'Events', description: 'Server-sent events' },
+        { name: 'Invites', description: 'User invitation management' },
+        { name: 'LLM', description: 'LLM analysis, tasks, and feedback' },
+        { name: 'Notifications', description: 'Notification configuration and delivery history' },
+        { name: 'Quality', description: 'Quality dashboards and project health' },
+        { name: 'Report content', description: 'Access to generated report files' },
         { name: 'Tests', description: 'Test inventory and run history' },
         { name: 'Reports', description: 'Playwright report history and metadata' },
         { name: 'Results', description: 'Uploaded Playwright result archives' },
         { name: 'Analytics', description: 'Report, test-run, and failure analytics' },
+        { name: 'Server', description: 'Server health and information' },
+        { name: 'Static assets', description: 'Public static and branding assets' },
+        { name: 'Users', description: 'User account management' },
       ],
       components: {
         securitySchemes: {
@@ -71,6 +87,7 @@ async function start() {
         },
       },
     },
+    transform: documentApiRoute,
     hideUntagged: true,
   });
   await fastify.register(fastifySwaggerUi, { routePrefix: '/documentation' });
@@ -101,21 +118,7 @@ async function start() {
     attachFieldsToBody: false,
   });
 
-  fastify.get('/api/ping', async () => {
-    return {
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-    };
-  });
-
-  fastify.get('/api/health', async () => {
-    return {
-      status: 'healthy',
-      timestamp: new Date().toISOString(),
-    };
-  });
-
-  await registerApiRoutes(fastify);
+  await registerAllApiRoutes(fastify);
 
   if (process.env.NODE_ENV === 'production') {
     const frontendDistPath = resolve(

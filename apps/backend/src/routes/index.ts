@@ -22,6 +22,7 @@ import { registerReportRoutes } from './reports.js';
 import { registerResultRoutes } from './results.js';
 import { registerServeRoutes } from './serve.js';
 import { registerSsoConfigRoutes } from './ssoConfig.js';
+import { registerSystemRoutes } from './system.js';
 import { registerTestsRoutes } from './tests.js';
 import { registerUsersRoutes } from './users.js';
 
@@ -51,4 +52,9 @@ export async function registerApiRoutes(fastify: FastifyInstance) {
   await registerFailureClusterRoutes(fastify);
   await registerEventsRoutes(fastify);
   await registerAdminRoutes(fastify);
+}
+
+export async function registerAllApiRoutes(fastify: FastifyInstance) {
+  await registerSystemRoutes(fastify);
+  await registerApiRoutes(fastify);
 }
