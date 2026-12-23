@@ -1,6 +1,7 @@
 import type { LlmDefaultPrompts, LlmUsageByModel, LlmUsageStats } from '@playwright-reports/shared';
 import { CAPABILITIES, MIN_ESTIMATE_SAMPLES } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import {
   PROJECT_SUMMARY_SYSTEM_PROMPT,
   PROJECT_SUMMARY_TASK_INSTRUCTIONS,
@@ -39,10 +40,329 @@ const BULK_REQUEUE_LIMIT = 5000;
 
 const getFailedTestsWithoutAnalysis = () => testAnalyticsDb.getFailedTestsWithoutAnalysis();
 
+const toInputJsonSchema = (schema: z.ZodType) =>
+  normalizeOpenApiSchema(z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input' })) as object;
+function normalizeOpenApiSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeOpenApiSchema);
+  if (!value || typeof value !== 'object') return value;
+  const source = value as Record<string, unknown>;
+  const output = Object.fromEntries(
+    Object.entries(source).map(([key, child]) => [key, normalizeOpenApiSchema(child)])
+  ) as Record<string, unknown>;
+  if (output.exclusiveMinimum === true) {
+    output.exclusiveMinimum = typeof output.minimum === 'number' ? output.minimum : 0;
+    delete output.minimum;
+  }
+  if (output.exclusiveMaximum === true) {
+    output.exclusiveMaximum = typeof output.maximum === 'number' ? output.maximum : 0;
+    delete output.maximum;
+  }
+  if (output.nullable === true) {
+    delete output.nullable;
+    return { anyOf: [output, { type: 'null' }] };
+  }
+  return output;
+}
+const emptyRequestSchema = { type: 'object', additionalProperties: true } as const;
+const successOnlySchema = {
+  type: 'object',
+  properties: { success: { const: true } },
+  required: ['success'],
+  additionalProperties: false,
+} as const;
+const errorSchema = {
+  type: 'object',
+  properties: { success: { const: false }, error: { type: 'string' } },
+  required: ['success', 'error'],
+  additionalProperties: false,
+} as const;
+const idParamsSchema = toInputJsonSchema(z.object({ id: z.string() }));
+const taskIdParamsSchema = toInputJsonSchema(z.object({ taskId: z.string() }));
+const daysQuerySchema = toInputJsonSchema(z.object({ days: z.string().optional() }));
+const taskProgressEventSchema = z
+  .object({
+    id: z.string(),
+    type: z.enum(['test_analysis', 'report_summary', 'project_summary']),
+    status: z.enum(['queued', 'processing', 'completed', 'failed', 'cancelled']),
+    priority: z.number().int(),
+    reportId: z.string().nullable(),
+    testId: z.string().nullable(),
+    fileId: z.string().nullable(),
+    project: z.string().nullable(),
+    prompt: z.string().nullable(),
+    result: z.string().nullable(),
+    category: z.string().nullable(),
+    model: z.string().nullable(),
+    error: z.string().nullable(),
+    createdAt: z.string(),
+    startedAt: z.string().nullable(),
+    completedAt: z.string().nullable(),
+    retryCount: z.number().int(),
+    maxRetries: z.number().int(),
+    inputTokens: z.number().int().nullable(),
+    outputTokens: z.number().int().nullable(),
+    totalTokens: z.number().int().nullable(),
+    isRetry: z.number().int(),
+    reportIds: z.string().nullable(),
+    baseUrl: z.string().nullable(),
+    parentTaskId: z.string().nullable(),
+    role: z.string().nullable(),
+    strategy: z.string().nullable(),
+  })
+  .passthrough();
+const queueChangedEventSchema = z.object({}).strict();
+const responseObject = (properties: Record<string, object>, required: string[]) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+const dataResponse = (dataSchema: object) =>
+  responseObject({ success: { const: true }, data: dataSchema }, ['success', 'data']);
+const taskRowProperties = {
+  id: { type: 'string' },
+  type: { enum: ['test_analysis', 'report_summary', 'project_summary'] },
+  status: { enum: ['queued', 'processing', 'completed', 'failed', 'cancelled'] },
+  priority: { type: 'integer' },
+  reportId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  testId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  fileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  project: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  prompt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  result: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  category: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  createdAt: { type: 'string' },
+  startedAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  completedAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  retryCount: { type: 'integer' },
+  maxRetries: { type: 'integer' },
+  inputTokens: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+  outputTokens: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+  totalTokens: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+  isRetry: { type: 'integer' },
+  reportIds: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  baseUrl: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  parentTaskId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  role: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  strategy: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+};
+const taskRowRequired = Object.keys(taskRowProperties);
+const taskRowSchema = {
+  type: 'object',
+  properties: taskRowProperties,
+  required: taskRowRequired,
+  additionalProperties: false,
+};
+const enrichedTaskSchema = {
+  type: 'object',
+  properties: {
+    ...taskRowProperties,
+    reportDisplayNumber: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    reportTitle: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    testTitle: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    childUsage: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          baseUrl: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          inputTokens: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+          outputTokens: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+        },
+        additionalProperties: false,
+      },
+    },
+    etaFinishAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+  required: [...taskRowRequired, 'reportDisplayNumber', 'reportTitle', 'testTitle', 'etaFinishAt'],
+  additionalProperties: false,
+};
+const usageTotalsSchema = responseObject(
+  {
+    tasks: { type: 'integer' },
+    inputTokens: { type: 'integer' },
+    outputTokens: { type: 'integer' },
+    totalTokens: { type: 'integer' },
+  },
+  ['tasks', 'inputTokens', 'outputTokens', 'totalTokens']
+);
+const usageTypeSchema = responseObject(
+  {
+    type: { type: 'string' },
+    tasks: { type: 'integer' },
+    inputTokens: { type: 'integer' },
+    outputTokens: { type: 'integer' },
+    totalTokens: { type: 'integer' },
+  },
+  ['type', 'tasks', 'inputTokens', 'outputTokens', 'totalTokens']
+);
+const usageStatsResponse = dataResponse(
+  responseObject(
+    {
+      days: { type: 'integer' },
+      fromDate: { type: 'string' },
+      totals: usageTotalsSchema,
+      byType: { type: 'object', additionalProperties: usageTypeSchema },
+      reuse: responseObject(
+        {
+          analyses: { type: 'integer' },
+          reused: { type: 'integer' },
+          rate: { type: 'number' },
+        },
+        ['analyses', 'reused', 'rate']
+      ),
+    },
+    ['days', 'fromDate', 'totals', 'byType', 'reuse']
+  )
+);
+const usageByModelResponse = dataResponse(
+  responseObject(
+    {
+      days: { type: 'integer' },
+      fromDate: { type: 'string' },
+      rows: {
+        type: 'array',
+        items: responseObject(
+          {
+            baseUrl: { type: 'string' },
+            model: { type: 'string' },
+            tasks: { type: 'integer' },
+            inputTokens: { type: 'integer' },
+            outputTokens: { type: 'integer' },
+            totalTokens: { type: 'integer' },
+          },
+          ['baseUrl', 'model', 'tasks', 'inputTokens', 'outputTokens', 'totalTokens']
+        ),
+      },
+    },
+    ['days', 'fromDate', 'rows']
+  )
+);
+const promptSchema = responseObject(
+  { content: { type: 'string' }, vars: { type: 'array', items: { type: 'string' } } },
+  ['content', 'vars']
+);
+const estimateMapsSchema = {
+  type: 'object',
+  properties: {
+    parents: {
+      type: 'object',
+      additionalProperties: responseObject(
+        { meanMs: { type: 'number' }, sampleCount: { type: 'integer' } },
+        ['meanMs', 'sampleCount']
+      ),
+    },
+    parentsByStrategy: {
+      type: 'object',
+      additionalProperties: responseObject(
+        { meanMs: { type: 'number' }, sampleCount: { type: 'integer' } },
+        ['meanMs', 'sampleCount']
+      ),
+    },
+    roles: {
+      type: 'object',
+      additionalProperties: responseObject(
+        { meanMs: { type: 'number' }, sampleCount: { type: 'integer' } },
+        ['meanMs', 'sampleCount']
+      ),
+    },
+  },
+  required: ['parents', 'parentsByStrategy', 'roles'],
+  additionalProperties: false,
+};
+const taskStatsResponse = responseObject(
+  {
+    success: { const: true },
+    queued: { type: 'integer' },
+    processing: { type: 'integer' },
+    completed: { type: 'integer' },
+    failed: { type: 'integer' },
+    cancelled: { type: 'integer' },
+    eta: responseObject(
+      {
+        etaFinishAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        estimatedTasks: { type: 'integer' },
+        totalScheduled: { type: 'integer' },
+      },
+      ['etaFinishAt', 'estimatedTasks', 'totalScheduled']
+    ),
+    circuit: responseObject(
+      {
+        state: { enum: ['closed', 'open', 'half-open'] },
+        retryAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        reason: { enum: ['failures', 'rate_limit'] },
+      },
+      ['state', 'retryAt']
+    ),
+  },
+  ['success', 'queued', 'processing', 'completed', 'failed', 'cancelled', 'eta', 'circuit']
+);
+const promptsResponse = dataResponse(
+  responseObject(
+    {
+      systemPrompt: promptSchema,
+      testAnalysisSystemPrompt: promptSchema,
+      projectSummarySystemPrompt: promptSchema,
+      testAnalysisInstructions: promptSchema,
+      reportSummaryPrompt: promptSchema,
+      projectSummaryInstructions: promptSchema,
+      synthesizerDirective: promptSchema,
+      judgeDirective: promptSchema,
+      critiqueDirective: promptSchema,
+      reviseDirective: promptSchema,
+      scorerDirective: promptSchema,
+      screenshotParsePrompt: promptSchema,
+    },
+    [
+      'systemPrompt',
+      'testAnalysisSystemPrompt',
+      'projectSummarySystemPrompt',
+      'testAnalysisInstructions',
+      'reportSummaryPrompt',
+      'projectSummaryInstructions',
+      'synthesizerDirective',
+      'judgeDirective',
+      'critiqueDirective',
+      'reviseDirective',
+      'scorerDirective',
+      'screenshotParsePrompt',
+    ]
+  )
+);
+
 export async function registerLlmRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/api/llm/tasks',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: toInputJsonSchema(
+          z.object({
+            status: z.enum(['queued', 'processing', 'completed', 'failed', 'cancelled']).optional(),
+            type: z.enum(['test_analysis', 'report_summary', 'project_summary']).optional(),
+            reportId: z.string().optional(),
+            model: z.string().optional(),
+            limit: z.string().optional(),
+            offset: z.string().optional(),
+          })
+        ),
+        response: {
+          200: responseObject(
+            {
+              success: { const: true },
+              data: { type: 'array', items: enrichedTaskSchema },
+              total: { type: 'integer' },
+            },
+            ['success', 'data', 'total']
+          ),
+          500: errorSchema,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { status, type, reportId, model, limit, offset } = request.query as {
@@ -84,7 +404,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/usage-stats',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: daysQuerySchema,
+        response: { 200: usageStatsResponse, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { days: daysRaw } = request.query as { days?: string };
@@ -124,7 +451,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/usage-by-model',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: daysQuerySchema,
+        response: { 200: usageByModelResponse, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { days: daysRaw } = request.query as { days?: string };
@@ -154,7 +488,19 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/llm/usage/reset',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: {
+          200: responseObject({ success: { const: true }, llmUsageResetAt: { type: 'string' } }, [
+            'success',
+          ]),
+          500: errorSchema,
+        },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         const next = await service.updateConfig({ llmUsageResetAt: new Date().toISOString() });
@@ -168,7 +514,20 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/tasks/models',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: {
+          200: responseObject(
+            { success: { const: true }, models: { type: 'array', items: { type: 'string' } } },
+            ['success', 'models']
+          ),
+          500: errorSchema,
+        },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         const models = llmTasksDb.getDistinctModels();
@@ -185,7 +544,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/api/llm/tasks/:id/roles',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: idParamsSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: dataResponse({ type: 'array', items: taskRowSchema }), 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       try {
         const rows = llmTasksDb.getRoleChildren(request.params.id);
@@ -199,7 +565,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/estimates',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: dataResponse(estimateMapsSchema), 500: errorSchema },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         const data = llmTasksDb.getDurationEstimates(MIN_ESTIMATE_SAMPLES);
@@ -213,7 +586,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/tasks/stats',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: taskStatsResponse, 500: errorSchema },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         const stats = llmTasksDb.getStats();
@@ -232,7 +612,15 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/api/llm/tasks',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(z.object({ ids: z.array(z.string()) })),
+        response: { 200: successOnlySchema, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { ids } = request.body as { ids: string[] };
@@ -258,7 +646,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/api/llm/tasks/:id',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: idParamsSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: successOnlySchema, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { id } = request.params as { id: string };
@@ -276,7 +671,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/api/llm/tasks/clear',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: successOnlySchema, 500: errorSchema },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         llmTasksDb.clearQueue();
@@ -293,7 +695,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.patch(
     '/api/llm/tasks/:id/cancel',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: idParamsSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: successOnlySchema, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { id } = request.params as { id: string };
@@ -312,7 +721,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/llm/tasks/:id/retry',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: idParamsSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: successOnlySchema, 500: errorSchema },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { id } = request.params as { id: string };
@@ -330,7 +746,25 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/llm/generate-existing',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: {
+          200: responseObject(
+            {
+              success: { const: true },
+              queued: { type: 'integer' },
+              remaining: { type: 'integer' },
+            },
+            ['success', 'queued', 'remaining']
+          ),
+          403: errorSchema,
+          500: errorSchema,
+        },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       if (!isLlmFeatureEnabled()) {
         return reply.status(403).send({ success: false, error: 'LLM features are disabled' });
@@ -355,7 +789,24 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/task-progress/:taskId',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: taskIdParamsSchema,
+        querystring: emptyRequestSchema,
+        response: {
+          200: {
+            description: 'Server-sent event stream of LLM task progress.',
+            content: {
+              'text/event-stream': {
+                schema: { type: 'string' },
+              },
+            },
+          },
+          404: errorSchema,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { taskId } = request.params as { taskId: string };
       const initialRow = llmTasksDb.getById(taskId);
@@ -366,19 +817,27 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       const stream = openSseStream(fastify, request, reply, 'task-progress');
       const eventName = `task:${taskId}`;
 
-      const onUpdate = (row: LlmTaskRow) => {
-        if (stream.event('update', row) && TERMINAL_STATUSES.has(row.status)) {
+      const sendUpdate = (row: LlmTaskRow): boolean => {
+        const parsed = taskProgressEventSchema.safeParse(row);
+        if (!parsed.success) {
+          fastify.log.error(
+            { taskId, issues: parsed.error.issues },
+            'Invalid LLM task event payload'
+          );
           stream.close();
+          return false;
         }
+        if (stream.event('update', parsed.data) && TERMINAL_STATUSES.has(row.status))
+          stream.close();
+        return !stream.closed;
+      };
+      const onUpdate = (row: LlmTaskRow) => {
+        sendUpdate(row);
       };
 
       stream.onClose(() => llmTaskEvents.off(eventName, onUpdate));
 
-      if (!stream.event('update', initialRow)) return;
-      if (TERMINAL_STATUSES.has(initialRow.status)) {
-        stream.close();
-        return;
-      }
+      if (!sendUpdate(initialRow)) return;
 
       llmTaskEvents.on(eventName, onUpdate);
     }
@@ -386,16 +845,41 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/queue-events',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: {
+          200: {
+            description: 'Server-sent event stream of LLM queue changes.',
+            content: {
+              'text/event-stream': {
+                schema: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const stream = openSseStream(fastify, request, reply, 'queue-events');
       let coalesce: NodeJS.Timeout | undefined;
 
+      const sendChanged = (): boolean => {
+        const parsed = queueChangedEventSchema.safeParse({});
+        if (!parsed.success) {
+          fastify.log.error({ issues: parsed.error.issues }, 'Invalid LLM queue event payload');
+          stream.close();
+          return false;
+        }
+        return stream.event('changed', parsed.data);
+      };
       const onChange = () => {
         if (stream.closed || coalesce) return;
         coalesce = setTimeout(() => {
           coalesce = undefined;
-          stream.event('changed', {});
+          sendChanged();
         }, 500);
       };
 
@@ -405,7 +889,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
         llmTaskEvents.off('enqueue', onChange);
       });
 
-      if (!stream.event('changed', {})) return;
+      if (!sendChanged()) return;
       llmTaskEvents.on('task', onChange);
       llmTaskEvents.on('enqueue', onChange);
     }
@@ -413,7 +897,14 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/default-prompts',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        response: { 200: promptsResponse },
+      },
+    },
     async (_request: FastifyRequest, _reply: FastifyReply) => {
       const data: LlmDefaultPrompts = {
         systemPrompt: {

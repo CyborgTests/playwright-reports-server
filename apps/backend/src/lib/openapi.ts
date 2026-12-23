@@ -56,16 +56,6 @@ function operationSummary(method: string, url: string): string {
   return `${verb} ${action}`.trim();
 }
 
-function pathParameters(url: string) {
-  const names = [...url.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]);
-  if (names.length === 0) return undefined;
-  return {
-    type: 'object',
-    required: names,
-    properties: Object.fromEntries(names.map((name) => [name, { type: 'string' }])),
-  };
-}
-
 export function documentApiRoute({
   schema,
   url,
@@ -80,7 +70,22 @@ export function documentApiRoute({
   const method = Array.isArray(route?.method) ? route.method[0] : (route?.method ?? 'GET');
   schema ??= {};
   const documentedUrl = url.replace(/:([^/]+)/g, '{$1}').replace(/\*/g, '{path}');
-  const pathParams = pathParameters(documentedUrl);
+  const wildcardParams =
+    url.includes('*') && schema.params && typeof schema.params === 'object'
+      ? (schema.params as { properties?: Record<string, unknown>; required?: string[] })
+      : undefined;
+  const documentedParams = wildcardParams?.properties?.['*']
+    ? {
+        ...wildcardParams,
+        required: wildcardParams.required?.map((name) => (name === '*' ? 'path' : name)),
+        properties: Object.fromEntries(
+          Object.entries(wildcardParams.properties).map(([name, value]) => [
+            name === '*' ? 'path' : name,
+            value,
+          ])
+        ),
+      }
+    : undefined;
   const isPublicRoute =
     (url === '/api/config' && method === 'GET') ||
     PUBLIC_API_ROUTES.some((pattern) => pattern.test(url));
@@ -94,16 +99,9 @@ export function documentApiRoute({
     ...schema,
     tags: schema.tags?.length ? schema.tags : [API_TAGS[url.split('/')[2]] ?? 'API'],
     summary: schema.summary ?? operationSummary(method, url),
-    ...(pathParams && schema.params === undefined ? { params: pathParams } : {}),
+    ...(documentedParams ? { params: documentedParams } : {}),
     ...(!isPublicRoute && !schema.security ? { security: API_SECURITY } : {}),
   };
-
-  if (schema.response === undefined) {
-    documentedSchema.response = {
-      200: { description: 'Successful response; the response body is endpoint-specific.' },
-      default: { description: 'Error response.' },
-    };
-  }
 
   return { schema: documentedSchema, url: documentedUrl };
 }

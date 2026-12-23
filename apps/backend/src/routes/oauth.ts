@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { CAPABILITIES, OAUTH_PROVIDER_IDS, type OAuthProviderId } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { env } from '../config/env.js';
 import { audit } from '../lib/auth/audit.js';
 import {
@@ -19,6 +20,27 @@ import {
 } from '../lib/auth/resolve.js';
 import { createSession } from '../lib/auth/sessions.js';
 import { userIdentitiesDb, usersDb } from '../lib/service/db/index.js';
+
+const providerParamsSchema = z.object({ provider: z.enum(OAUTH_PROVIDER_IDS) });
+const oauthNotFoundResponse = {
+  type: 'object',
+  required: ['error'],
+  properties: { error: { type: 'string', const: 'Not found' } },
+} as const;
+const oauthErrorResponse = {
+  type: 'object',
+  required: ['error'],
+  properties: { error: { type: 'string' } },
+} as const;
+const requestValidationErrorResponse = {
+  type: 'object',
+  required: ['statusCode', 'error', 'message'],
+  properties: {
+    statusCode: { type: 'integer', const: 400 },
+    error: { type: 'string' },
+    message: { type: 'string' },
+  },
+} as const;
 
 function parseProviderId(params: unknown): OAuthProviderId | null {
   const id = (params as { provider?: string }).provider;
@@ -68,13 +90,58 @@ function parseState(raw: string): OAuthState | null {
 }
 
 export async function registerOAuthRoutes(fastify: FastifyInstance) {
-  fastify.get('/api/auth/providers', async () => {
-    if (!AUTH_ENABLED) return { providers: [] };
-    return { providers: listEnabledPublicProviders() };
-  });
+  fastify.get(
+    '/api/auth/providers',
+    {
+      schema: {
+        response: {
+          200: {
+            type: 'object',
+            required: ['providers'],
+            properties: {
+              providers: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['id', 'label'],
+                  properties: {
+                    id: { type: 'string', enum: OAUTH_PROVIDER_IDS },
+                    label: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    async () => {
+      if (!AUTH_ENABLED) return { providers: [] };
+      return { providers: listEnabledPublicProviders() };
+    }
+  );
 
   fastify.get(
     '/api/auth/oauth/:provider/start',
+    {
+      schema: {
+        params: z.toJSONSchema(providerParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+        querystring: z.toJSONSchema(
+          z.looseObject({
+            callbackUrl: z.string().optional(),
+            inviteCode: z.string().optional(),
+            intent: z.string().optional(),
+          }),
+          { target: 'openapi-3.0', io: 'input' }
+        ),
+        response: {
+          302: { type: 'string' },
+          400: requestValidationErrorResponse,
+          401: oauthErrorResponse,
+          404: oauthNotFoundResponse,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       if (!AUTH_ENABLED) return reply.code(404).send({ error: 'Not found' });
       const id = parseProviderId(request.params);
@@ -125,6 +192,25 @@ export async function registerOAuthRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/auth/oauth/:provider/callback',
+    {
+      schema: {
+        params: z.toJSONSchema(providerParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+        querystring: z.toJSONSchema(
+          z.looseObject({
+            code: z.string().optional(),
+            state: z.string().optional(),
+            error: z.string().optional(),
+          }),
+          { target: 'openapi-3.0', io: 'input' }
+        ),
+        response: {
+          302: { type: 'string' },
+          400: requestValidationErrorResponse,
+          404: oauthNotFoundResponse,
+          429: oauthErrorResponse,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       if (!AUTH_ENABLED) return reply.code(404).send({ error: 'Not found' });
       const id = parseProviderId(request.params);
@@ -215,7 +301,35 @@ export async function registerOAuthRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/auth/identities',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        response: {
+          200: {
+            type: 'object',
+            required: ['hasPassword', 'identities'],
+            properties: {
+              hasPassword: { type: 'boolean' },
+              identities: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['provider', 'email', 'displayName', 'createdAt'],
+                  properties: {
+                    provider: { type: 'string', enum: OAUTH_PROVIDER_IDS },
+                    email: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                    displayName: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                    createdAt: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          400: oauthErrorResponse,
+          404: oauthNotFoundResponse,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       if (!AUTH_ENABLED) return reply.code(404).send({ error: 'Not found' });
       const identity = request.auth;
@@ -235,7 +349,33 @@ export async function registerOAuthRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/auth/oauth/:provider/unlink',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        params: z.toJSONSchema(providerParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+        response: {
+          200: {
+            type: 'object',
+            required: ['success'],
+            properties: { success: { type: 'boolean', const: true } },
+          },
+          400: {
+            oneOf: [
+              {
+                type: 'object',
+                required: ['success', 'error'],
+                properties: {
+                  success: { type: 'boolean', const: false },
+                  error: { type: 'string' },
+                },
+              },
+              requestValidationErrorResponse,
+            ],
+          },
+          404: oauthNotFoundResponse,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       if (!AUTH_ENABLED) return reply.code(404).send({ error: 'Not found' });
       const id = parseProviderId(request.params);

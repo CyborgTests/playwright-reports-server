@@ -3,9 +3,11 @@ import fastifyCompress from '@fastify/compress';
 import fastifyCookie from '@fastify/cookie';
 import fastifyCors from '@fastify/cors';
 import fastifyMultipart from '@fastify/multipart';
+import fastifyResponseValidation from '@fastify/response-validation';
 import fastifyStatic from '@fastify/static';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
+import addFormats from 'ajv-formats';
 import Fastify from 'fastify';
 import { env } from './config/env.js';
 import { SESSION_COOKIE } from './lib/auth/resolve.js';
@@ -44,6 +46,15 @@ async function start() {
   const fastify = Fastify({
     logger: logByEnv[env.isDev ? 'dev' : 'prod'],
     bodyLimit: 4294967294, // ~4GB, effectively unlimited
+  });
+
+  await fastify.register(fastifyResponseValidation, {
+    ajv: {
+      plugins: [addFormats],
+      removeAdditional: false,
+      strict: false,
+      useDefaults: false,
+    },
   });
 
   await fastify.register(fastifySwagger, {

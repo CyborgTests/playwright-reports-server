@@ -1,5 +1,6 @@
-import { CAPABILITIES } from '@playwright-reports/shared';
-import type { FastifyInstance } from 'fastify';
+import { CAPABILITIES, PLAYWRIGHT_VERBS } from '@playwright-reports/shared';
+import type { FastifyInstance, FastifySchema } from 'fastify';
+import { z } from 'zod';
 import {
   getFailureClusters,
   invalidateFailureClustersCache,
@@ -10,10 +11,192 @@ import { ValidationError, validateSchema } from '../lib/validation/index.js';
 import { withError } from '../lib/withError.js';
 import { authorize } from './auth.js';
 
+const toInputJsonSchema = (schema: z.ZodType) =>
+  normalizeOpenApiSchema(z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input' })) as object;
+function normalizeOpenApiSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeOpenApiSchema);
+  if (!value || typeof value !== 'object') return value;
+  const output = Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+      key,
+      normalizeOpenApiSchema(child),
+    ])
+  ) as Record<string, unknown>;
+  if (output.exclusiveMinimum === true) {
+    output.exclusiveMinimum = typeof output.minimum === 'number' ? output.minimum : 0;
+    delete output.minimum;
+  }
+  if (output.exclusiveMaximum === true) {
+    output.exclusiveMaximum = typeof output.maximum === 'number' ? output.maximum : 0;
+    delete output.maximum;
+  }
+  if (output.nullable === true) {
+    delete output.nullable;
+    return { anyOf: [output, { type: 'null' }] };
+  }
+  return output;
+}
+const emptyRequestSchema = { type: 'object', additionalProperties: true } as const;
+const clusterQuerySchema = toInputJsonSchema(
+  z.object({
+    project: z.string().optional(),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    reportId: z.string().optional(),
+    testId: z.string().optional(),
+    fileId: z.string().optional(),
+    clusterId: z.string().optional(),
+    includeResolved: z.string().optional(),
+    environment: z.string().optional(),
+  })
+);
+const successOnlyResponse = {
+  type: 'object',
+  properties: { success: { const: true } },
+  required: ['success'],
+  additionalProperties: false,
+} as const;
+const anchorSchema = {
+  anyOf: [
+    {
+      type: 'object',
+      properties: {
+        kind: { const: 'fixture' },
+        verb: { enum: [...PLAYWRIGHT_VERBS, 'strictModeViolation', 'testTimeout', 'unknown'] },
+        phase: { enum: ['beforeAll', 'beforeEach', 'afterAll', 'afterEach'] },
+        filePath: { type: 'string' },
+      },
+      required: ['kind', 'verb', 'phase', 'filePath'],
+      additionalProperties: false,
+    },
+    ...(['selector', 'frame', 'signature'] as const).map((kind) => ({
+      type: 'object',
+      properties: {
+        kind: { const: kind },
+        verb: { enum: [...PLAYWRIGHT_VERBS, 'strictModeViolation', 'testTimeout', 'unknown'] },
+        [kind === 'selector' ? 'selector' : kind]: { type: 'string' },
+      },
+      required: ['kind', 'verb', kind === 'selector' ? 'selector' : kind],
+      additionalProperties: false,
+    })),
+    {
+      type: 'object',
+      properties: {
+        kind: { const: 'unmatched' },
+        testId: { type: 'string' },
+        fileId: { type: 'string' },
+        project: { type: 'string' },
+      },
+      required: ['kind', 'testId', 'fileId', 'project'],
+      additionalProperties: false,
+    },
+  ],
+} as const;
+const clusterReportSchema = {
+  type: 'object',
+  properties: {
+    clusters: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          anchor: anchorSchema,
+          name: { type: 'string' },
+          sampleMessage: { type: 'string' },
+          sampleCodeframe: { type: 'string' },
+          category: { type: 'string' },
+          confidence: { enum: ['high', 'medium', 'low'] },
+          chronicFlake: { type: 'boolean' },
+          testCount: { type: 'integer' },
+          failureCount: { type: 'integer' },
+          tests: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                testId: { type: 'string' },
+                fileId: { type: 'string' },
+                project: { type: 'string' },
+                title: { type: 'string' },
+                filePath: { type: 'string' },
+                occurrences: { type: 'integer' },
+                lastSeen: { type: 'string' },
+                lastReportId: { type: 'string' },
+                lastReportUrl: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+              },
+              required: ['testId', 'fileId', 'project', 'title', 'occurrences', 'lastSeen'],
+              additionalProperties: false,
+            },
+          },
+          scope: { enum: ['global', 'local'] },
+          regressionContext: {
+            type: 'object',
+            properties: {
+              membersInRegression: { type: 'integer' },
+              totalMembers: { type: 'integer' },
+              sharedRegressionCommit: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+              earliestRegression: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            },
+            required: [
+              'membersInRegression',
+              'totalMembers',
+              'sharedRegressionCommit',
+              'earliestRegression',
+            ],
+            additionalProperties: false,
+          },
+          lifecycle: { enum: ['active', 'resolved', 'unattributed'] },
+          resolution: {
+            type: 'object',
+            properties: {
+              resolvedAt: { type: 'string' },
+              note: { type: 'string' },
+              manual: { type: 'boolean' },
+            },
+            required: ['resolvedAt', 'manual'],
+            additionalProperties: false,
+          },
+        },
+        required: [
+          'id',
+          'anchor',
+          'name',
+          'sampleMessage',
+          'confidence',
+          'chronicFlake',
+          'testCount',
+          'failureCount',
+          'tests',
+        ],
+        additionalProperties: false,
+      },
+    },
+    totalFailures: { type: 'integer' },
+    windowDays: { type: 'number' },
+  },
+  required: ['clusters', 'totalFailures'],
+  additionalProperties: false,
+} as const;
+const clusterSuccessResponse = {
+  type: 'object',
+  properties: { success: { const: true }, data: clusterReportSchema },
+  required: ['success', 'data'],
+  additionalProperties: false,
+} as const;
+const routeSchema = (schema: FastifySchema): FastifySchema => schema;
+
 export async function registerFailureClusterRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/api/analytics/failure-clusters',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: clusterQuerySchema,
+        response: { 200: clusterSuccessResponse },
+      }),
+    },
     async (request, reply) => {
       const {
         project,
@@ -65,7 +248,15 @@ export async function registerFailureClusterRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/analytics/failure-clusters/:id/resolve',
-    { preHandler: authorize(CAPABILITIES.contentClusters) },
+    {
+      preHandler: authorize(CAPABILITIES.contentClusters),
+      schema: routeSchema({
+        params: toInputJsonSchema(ResolveClusterParamsSchema),
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(ResolveClusterBodySchema),
+        response: { 200: successOnlyResponse },
+      }),
+    },
     async (request, reply) => {
       try {
         const { id } = validateSchema(ResolveClusterParamsSchema, request.params);
@@ -111,7 +302,15 @@ export async function registerFailureClusterRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/analytics/failure-clusters/:id/reopen',
-    { preHandler: authorize(CAPABILITIES.contentClusters) },
+    {
+      preHandler: authorize(CAPABILITIES.contentClusters),
+      schema: routeSchema({
+        params: toInputJsonSchema(ResolveClusterParamsSchema),
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(ResolveClusterBodySchema),
+        response: { 200: successOnlyResponse },
+      }),
+    },
     async (request, reply) => {
       try {
         const { id } = validateSchema(ResolveClusterParamsSchema, request.params);

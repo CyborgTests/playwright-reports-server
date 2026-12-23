@@ -14,6 +14,7 @@ import {
   type Role,
 } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { env } from '../config/env.js';
 import { audit } from '../lib/auth/audit.js';
 import {
@@ -58,6 +59,8 @@ function isCustomBrandingPath(p: string | undefined): boolean {
 }
 
 const SAFE_BRANDING_PATH = /^\/branding\/[A-Za-z0-9._-]+$/;
+const configFormFieldValueSchema = z.string();
+
 function isAllowedLogoPath(p: string): boolean {
   return p === defaultConfig.logoPath || SAFE_BRANDING_PATH.test(p);
 }
@@ -131,91 +134,312 @@ function parseAccessMatrixField(
   return { overrides };
 }
 
+const configErrorResponse = {
+  type: 'object',
+  required: ['error'],
+  properties: {
+    error: { type: 'string' },
+    success: { type: 'boolean', const: false },
+    statusCode: { type: 'integer' },
+    message: { type: 'string' },
+    issues: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['field', 'message', 'suggestedDays'],
+        properties: {
+          field: { type: 'string' },
+          message: { type: 'string' },
+          suggestedDays: { type: 'integer' },
+        },
+      },
+    },
+  },
+} as const;
+const publicConfigResponse = {
+  type: 'object',
+  required: ['title', 'logoPath', 'logoInvertOnDark', 'faviconPath', 'headerLinks', 'authRequired'],
+  properties: {
+    title: { type: 'string' },
+    logoPath: { type: 'string' },
+    logoInvertOnDark: { type: 'boolean' },
+    faviconPath: { type: 'string' },
+    headerLinks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'label', 'url'],
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          url: { type: 'string' },
+          icon: { type: 'string' },
+          showLabel: { type: 'boolean' },
+        },
+      },
+    },
+    authRequired: { type: 'boolean' },
+    serverBaseUrl: { type: 'string' },
+    reporterPaths: { type: 'array', items: { type: 'string' } },
+    allowOpenRegistration: { type: 'boolean' },
+    defaultUserRole: { type: 'string', enum: ['admin', 'member', 'readonly'] },
+    accessMatrix: {
+      type: 'object',
+      additionalProperties: { type: 'array', items: { type: 'string' } },
+    },
+    cron: {
+      type: 'object',
+      additionalProperties: { anyOf: [{ type: 'integer' }, { type: 'object' }] },
+    },
+    testManagement: {
+      type: 'object',
+      properties: {
+        quarantineThresholdPercentage: { type: 'number' },
+        warningThresholdPercentage: { type: 'number' },
+        autoQuarantineEnabled: { type: 'boolean' },
+        flakinessMinRuns: { type: 'integer' },
+        flakinessEvaluationWindowDays: { type: 'integer' },
+      },
+    },
+    llm: {
+      type: 'object',
+      required: [
+        'enabled',
+        'configured',
+        'useFallbackChain',
+        'autoAnalyzeNewReports',
+        'autoProjectSummaryOnReportComplete',
+        'analyzeGreenWindows',
+        'routing',
+      ],
+      properties: {
+        enabled: { type: 'boolean' },
+        configured: { type: 'boolean' },
+        primaryModel: {
+          anyOf: [
+            {
+              type: 'object',
+              required: ['id', 'label', 'provider', 'model'],
+              properties: {
+                id: { type: 'string' },
+                label: { type: 'string' },
+                provider: { type: 'string', enum: ['openai', 'anthropic'] },
+                model: { type: 'string' },
+              },
+            },
+            { type: 'null' },
+          ],
+        },
+        useFallbackChain: { type: 'boolean' },
+        routing: { type: 'object', additionalProperties: true },
+        autoAnalyzeNewReports: { type: 'boolean' },
+        autoProjectSummaryOnReportComplete: { type: 'boolean' },
+        analyzeGreenWindows: { type: 'boolean' },
+        generalContext: { type: 'string' },
+        customSystemPrompt: { type: 'string' },
+        customTestAnalysisSystemPrompt: { type: 'string' },
+        customTestAnalysisInstructions: { type: 'string' },
+        customReportSummaryPrompt: { type: 'string' },
+        customProjectSummarySystemPrompt: { type: 'string' },
+        customProjectSummaryInstructions: { type: 'string' },
+        customSynthesizerPrompt: { type: 'string' },
+        customJudgePrompt: { type: 'string' },
+        customCritiquePrompt: { type: 'string' },
+        customRevisePrompt: { type: 'string' },
+        customScorerPrompt: { type: 'string' },
+        screenshotModel: { type: 'object', additionalProperties: true },
+        customScreenshotParsePrompt: { type: 'string' },
+        screenshotSources: { type: 'array', items: { type: 'string' } },
+        maxScreenshots: { type: 'integer' },
+      },
+    },
+    database: {
+      type: 'object',
+      required: ['sizeOnDisk', 'estimatedRAM', 'reports', 'results'],
+      properties: {
+        sizeOnDisk: { type: 'string' },
+        estimatedRAM: { type: 'string' },
+        reports: { type: 'integer' },
+        results: { type: 'integer' },
+      },
+    },
+    dataStorage: { type: 'string' },
+    s3Endpoint: { type: 'string' },
+    s3Bucket: { type: 'string' },
+    azureAccountName: { type: 'string' },
+    azureContainer: { type: 'string' },
+    llmUsageResetAt: { type: 'string' },
+  },
+  additionalProperties: true,
+} as const;
+
 export async function registerConfigRoutes(fastify: FastifyInstance) {
-  fastify.get('/api/config', async (request, reply) => {
-    const { result: config, error } = await withError(service.getConfig());
+  fastify.get(
+    '/api/config',
+    {
+      schema: {
+        response: {
+          200: publicConfigResponse,
+          400: configErrorResponse,
+          500: configErrorResponse,
+        },
+      },
+    },
+    async (request, reply) => {
+      const { result: config, error } = await withError(service.getConfig());
 
-    if (error) {
-      return reply.status(400).send({ error: error.message });
+      if (error) {
+        return reply.status(400).send({ error: error.message });
+      }
+
+      if (!config) {
+        return reply.status(500).send({ error: 'failed to get config' });
+      }
+
+      const isAuthed = isAuthenticated(request as AuthRequest);
+
+      reply.header(
+        'Cache-Control',
+        isAuthed ? 'private, no-store' : 'private, max-age=10, must-revalidate'
+      );
+
+      const publicConfig = {
+        title: config.title,
+        logoPath: config.logoPath,
+        logoInvertOnDark: config.logoInvertOnDark !== false,
+        faviconPath: config.faviconPath,
+        headerLinks: config.headerLinks,
+        authRequired: !!env.API_TOKEN,
+      };
+
+      if (!isAuthed) {
+        return publicConfig;
+      }
+
+      const envInfo = {
+        authRequired: !!env.API_TOKEN,
+        database: getDatabaseStats(),
+        dataStorage: env.DATA_STORAGE,
+        s3Endpoint: env.S3_ENDPOINT,
+        s3Bucket: env.S3_BUCKET,
+        azureAccountName: env.AZURE_ACCOUNT_NAME,
+        azureContainer: env.AZURE_CONTAINER,
+      };
+
+      const primaryModel = llmModelsDb.getPrimary();
+      const featureEnabled = config.llm?.featureEnabled !== false;
+      const llmInfo = {
+        enabled: featureEnabled,
+        configured: featureEnabled && !!primaryModel,
+        primaryModel: primaryModel
+          ? {
+              id: primaryModel.id,
+              label: primaryModel.label,
+              provider: primaryModel.provider,
+              model: primaryModel.model,
+            }
+          : null,
+        useFallbackChain: !!config.llm?.useFallbackChain,
+        routing: config.llm?.routing ?? {},
+        autoAnalyzeNewReports: !!config.llm?.autoAnalyzeNewReports,
+        autoProjectSummaryOnReportComplete: !!config.llm?.autoProjectSummaryOnReportComplete,
+        analyzeGreenWindows: !!config.llm?.analyzeGreenWindows,
+        generalContext: config.llm?.generalContext,
+        customSystemPrompt: config.llm?.customSystemPrompt,
+        customTestAnalysisSystemPrompt: config.llm?.customTestAnalysisSystemPrompt,
+        customTestAnalysisInstructions: config.llm?.customTestAnalysisInstructions,
+        customReportSummaryPrompt: config.llm?.customReportSummaryPrompt,
+        customProjectSummarySystemPrompt: config.llm?.customProjectSummarySystemPrompt,
+        customProjectSummaryInstructions: config.llm?.customProjectSummaryInstructions,
+        customSynthesizerPrompt: config.llm?.customSynthesizerPrompt,
+        customJudgePrompt: config.llm?.customJudgePrompt,
+        customCritiquePrompt: config.llm?.customCritiquePrompt,
+        customRevisePrompt: config.llm?.customRevisePrompt,
+        customScorerPrompt: config.llm?.customScorerPrompt,
+        screenshotModel: config.llm?.screenshotModel,
+        customScreenshotParsePrompt: config.llm?.customScreenshotParsePrompt,
+        screenshotSources: config.llm?.screenshotSources,
+        maxScreenshots: config.llm?.maxScreenshots,
+      };
+
+      const { notifications: _notifications, oauth: _oauth, ...safeConfig } = config;
+      return { ...safeConfig, ...envInfo, llm: llmInfo };
     }
-
-    if (!config) {
-      return reply.status(500).send({ error: 'failed to get config' });
-    }
-
-    const isAuthed = isAuthenticated(request as AuthRequest);
-
-    reply.header(
-      'Cache-Control',
-      isAuthed ? 'private, no-store' : 'private, max-age=10, must-revalidate'
-    );
-
-    const publicConfig = {
-      title: config.title,
-      logoPath: config.logoPath,
-      logoInvertOnDark: config.logoInvertOnDark !== false,
-      faviconPath: config.faviconPath,
-      headerLinks: config.headerLinks,
-      authRequired: !!env.API_TOKEN,
-    };
-
-    if (!isAuthed) {
-      return publicConfig;
-    }
-
-    const envInfo = {
-      authRequired: !!env.API_TOKEN,
-      database: getDatabaseStats(),
-      dataStorage: env.DATA_STORAGE,
-      s3Endpoint: env.S3_ENDPOINT,
-      s3Bucket: env.S3_BUCKET,
-      azureAccountName: env.AZURE_ACCOUNT_NAME,
-      azureContainer: env.AZURE_CONTAINER,
-    };
-
-    const primaryModel = llmModelsDb.getPrimary();
-    const featureEnabled = config.llm?.featureEnabled !== false;
-    const llmInfo = {
-      enabled: featureEnabled,
-      configured: featureEnabled && !!primaryModel,
-      primaryModel: primaryModel
-        ? {
-            id: primaryModel.id,
-            label: primaryModel.label,
-            provider: primaryModel.provider,
-            model: primaryModel.model,
-          }
-        : null,
-      useFallbackChain: !!config.llm?.useFallbackChain,
-      routing: config.llm?.routing ?? {},
-      autoAnalyzeNewReports: !!config.llm?.autoAnalyzeNewReports,
-      autoProjectSummaryOnReportComplete: !!config.llm?.autoProjectSummaryOnReportComplete,
-      analyzeGreenWindows: !!config.llm?.analyzeGreenWindows,
-      generalContext: config.llm?.generalContext,
-      customSystemPrompt: config.llm?.customSystemPrompt,
-      customTestAnalysisSystemPrompt: config.llm?.customTestAnalysisSystemPrompt,
-      customTestAnalysisInstructions: config.llm?.customTestAnalysisInstructions,
-      customReportSummaryPrompt: config.llm?.customReportSummaryPrompt,
-      customProjectSummarySystemPrompt: config.llm?.customProjectSummarySystemPrompt,
-      customProjectSummaryInstructions: config.llm?.customProjectSummaryInstructions,
-      customSynthesizerPrompt: config.llm?.customSynthesizerPrompt,
-      customJudgePrompt: config.llm?.customJudgePrompt,
-      customCritiquePrompt: config.llm?.customCritiquePrompt,
-      customRevisePrompt: config.llm?.customRevisePrompt,
-      customScorerPrompt: config.llm?.customScorerPrompt,
-      screenshotModel: config.llm?.screenshotModel,
-      customScreenshotParsePrompt: config.llm?.customScreenshotParsePrompt,
-      screenshotSources: config.llm?.screenshotSources,
-      maxScreenshots: config.llm?.maxScreenshots,
-    };
-
-    const { notifications: _notifications, oauth: _oauth, ...safeConfig } = config;
-    return { ...safeConfig, ...envInfo, llm: llmInfo };
-  });
+  );
 
   fastify.patch(
     '/api/config',
-    { preHandler: authorize(CAPABILITIES.configServer) },
+    {
+      preHandler: authorize(CAPABILITIES.configServer),
+      schema: {
+        consumes: ['multipart/form-data'],
+        body: {
+          type: 'object',
+          properties: {
+            logo: { type: 'string', format: 'binary' },
+            favicon: { type: 'string', format: 'binary' },
+            title: { type: 'string' },
+            serverBaseUrl: { type: 'string' },
+            logoPath: { type: 'string' },
+            logoInvertOnDark: { type: 'string' },
+            allowOpenRegistration: { type: 'string' },
+            defaultUserRole: { type: 'string' },
+            accessMatrix: { type: 'string' },
+            faviconPath: { type: 'string' },
+            reporterPaths: { type: 'string' },
+            headerLinks: { type: 'string' },
+            resultExpireDays: { type: 'string' },
+            resultExpireCronSchedule: { type: 'string' },
+            reportExpireDays: { type: 'string' },
+            reportExpireCronSchedule: { type: 'string' },
+            reportFilesExpireDays: { type: 'string' },
+            traceExpireDays: { type: 'string' },
+            videoExpireDays: { type: 'string' },
+            screenshotExpireDays: { type: 'string' },
+            llmFeatureEnabled: { type: 'string' },
+            llmUseFallbackChain: { type: 'string' },
+            llmRouting: { type: 'string' },
+            llmAutoAnalyzeNewReports: { type: 'string' },
+            llmAutoProjectSummaryOnReportComplete: { type: 'string' },
+            llmAnalyzeGreenWindows: { type: 'string' },
+            llmGeneralContext: { type: 'string' },
+            llmCustomSystemPrompt: { type: 'string' },
+            llmCustomTestAnalysisSystemPrompt: { type: 'string' },
+            llmCustomProjectSummarySystemPrompt: { type: 'string' },
+            llmCustomTestAnalysisInstructions: { type: 'string' },
+            llmCustomReportSummaryPrompt: { type: 'string' },
+            llmCustomProjectSummaryInstructions: { type: 'string' },
+            llmCustomSynthesizerPrompt: { type: 'string' },
+            llmCustomJudgePrompt: { type: 'string' },
+            llmCustomCritiquePrompt: { type: 'string' },
+            llmCustomRevisePrompt: { type: 'string' },
+            llmCustomScorerPrompt: { type: 'string' },
+            llmScreenshotModel: { type: 'string' },
+            llmCustomScreenshotParsePrompt: { type: 'string' },
+            llmScreenshotSources: { type: 'string' },
+            llmMaxScreenshots: { type: 'string' },
+            testManagementQuarantineThresholdPercentage: { type: 'string' },
+            testManagementWarningThresholdPercentage: { type: 'string' },
+            testManagementAutoQuarantineEnabled: { type: 'string' },
+            testManagementFlakinessMinRuns: { type: 'string' },
+            testManagementFlakinessEvaluationWindowDays: { type: 'string' },
+          },
+          patternProperties: { '^linkIcon:.+$': { type: 'string', format: 'binary' } },
+          additionalProperties: true,
+        },
+        response: {
+          200: {
+            type: 'object',
+            required: ['message'],
+            properties: { message: { type: 'string', const: 'config saved' } },
+          },
+          400: configErrorResponse,
+          403: configErrorResponse,
+          409: configErrorResponse,
+          500: configErrorResponse,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         // Bumped from 2 to allow logo + favicon + one icon per header link.
@@ -271,7 +495,11 @@ export async function registerConfigRoutes(fastify: FastifyInstance) {
           } else if (part.type === 'field') {
             const fieldName = part.fieldname as keyof ConfigFormData;
             if (!ALLOWED_CONFIG_FIELDS.has(fieldName)) continue;
-            formData[fieldName] = part.value as string;
+            const parsedValue = configFormFieldValueSchema.safeParse(part.value);
+            if (!parsedValue.success) {
+              return reply.status(400).send({ error: `invalid value for ${fieldName}` });
+            }
+            formData[fieldName] = parsedValue.data;
           }
         }
 
@@ -544,7 +772,35 @@ export async function registerConfigRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/info',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: {
+        response: {
+          200: {
+            type: 'object',
+            required: [
+              'version',
+              'dataFolderSizeinMB',
+              'numOfResults',
+              'resultsFolderSizeinMB',
+              'numOfReports',
+              'reportsFolderSizeinMB',
+              'availableSizeinMB',
+            ],
+            properties: {
+              version: { type: 'string' },
+              dataFolderSizeinMB: { type: 'string' },
+              numOfResults: { type: 'integer' },
+              resultsFolderSizeinMB: { type: 'string' },
+              numOfReports: { type: 'integer' },
+              reportsFolderSizeinMB: { type: 'string' },
+              availableSizeinMB: { type: 'string' },
+            },
+          },
+          400: configErrorResponse,
+        },
+      },
+    },
     async (_request, reply) => {
       const { result: info, error } = await withError(service.getServerInfo());
 

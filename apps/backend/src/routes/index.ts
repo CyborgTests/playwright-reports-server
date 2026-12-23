@@ -27,6 +27,18 @@ import { registerTestsRoutes } from './tests.js';
 import { registerUsersRoutes } from './users.js';
 
 export async function registerApiRoutes(fastify: FastifyInstance) {
+  fastify.addHook('onRoute', (route) => {
+    if (!route.url.startsWith('/api/')) return;
+
+    const schema = route.schema ?? {};
+    if (schema.body || schema.headers || schema.params || schema.querystring) return;
+
+    route.schema = {
+      ...schema,
+      querystring: { type: 'object', properties: {}, additionalProperties: true },
+    };
+  });
+
   await registerAuthRoutes(fastify);
   await registerOAuthRoutes(fastify);
   await registerUsersRoutes(fastify);

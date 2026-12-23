@@ -899,6 +899,7 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
           tags: ['Reports'],
           summary: 'List report projects',
           security: reportSecurity,
+          querystring: { type: 'object', properties: {} },
           response: reportCatalogResponseSchema,
         },
       },

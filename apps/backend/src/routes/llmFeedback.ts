@@ -1,5 +1,6 @@
 import { CAPABILITIES } from '@playwright-reports/shared';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifySchema } from 'fastify';
+import { z } from 'zod';
 import { llmService } from '../lib/llm/index.js';
 import {
   DeleteFeedbackRequestSchema,
@@ -18,6 +19,138 @@ import {
 } from '../lib/service/db/index.js';
 import { zodErrorResponse } from '../lib/validation/index.js';
 import { authorize } from './auth.js';
+
+const toInputJsonSchema = (schema: z.ZodType) =>
+  normalizeOpenApiSchema(
+    z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' })
+  ) as object;
+function normalizeOpenApiSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeOpenApiSchema);
+  if (!value || typeof value !== 'object') return value;
+  const output = Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+      key,
+      normalizeOpenApiSchema(child),
+    ])
+  ) as Record<string, unknown>;
+  if (output.exclusiveMinimum === true) {
+    output.exclusiveMinimum = typeof output.minimum === 'number' ? output.minimum : 0;
+    delete output.minimum;
+  }
+  if (output.exclusiveMaximum === true) {
+    output.exclusiveMaximum = typeof output.maximum === 'number' ? output.maximum : 0;
+    delete output.maximum;
+  }
+  if (output.nullable === true) {
+    delete output.nullable;
+    return { anyOf: [output, { type: 'null' }] };
+  }
+  return output;
+}
+const emptyRequestSchema = { type: 'object', additionalProperties: true } as const;
+const feedbackResponseSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    testId: { type: 'string' },
+    fileId: { type: 'string' },
+    project: { type: 'string' },
+    reportId: { type: 'string' },
+    reportDisplayNumber: { type: 'number' },
+    reportTitle: { type: 'string' },
+    errorSignature: { type: 'string' },
+    comment: { type: 'string' },
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+  required: ['id', 'project', 'comment', 'createdAt', 'updatedAt'],
+  additionalProperties: false,
+} as const;
+const successEnvelope = {
+  type: 'object',
+  properties: { success: { const: true } },
+  required: ['success'],
+  additionalProperties: false,
+} as const;
+const relatedFeedbackResponse = {
+  type: 'object',
+  properties: {
+    success: { const: true },
+    data: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          project: { type: 'string' },
+          feedback: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              testId: { type: 'string' },
+              fileId: { type: 'string' },
+              project: { type: 'string' },
+              reportId: { type: 'string' },
+              errorSignature: { type: 'string' },
+              comment: { type: 'string' },
+              createdAt: { type: 'string' },
+              updatedAt: { type: 'string' },
+            },
+            required: ['id', 'project', 'comment', 'createdAt', 'updatedAt'],
+            additionalProperties: false,
+          },
+          latestAnalysis: {
+            type: 'object',
+            properties: {
+              analysis: { type: 'string' },
+              updatedAt: { type: 'string' },
+              model: { type: 'string' },
+            },
+            required: ['analysis', 'updatedAt'],
+            additionalProperties: false,
+          },
+          errorSignatureMatchesCurrent: { type: 'boolean' },
+        },
+        required: ['project', 'feedback', 'errorSignatureMatchesCurrent'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['success', 'data'],
+  additionalProperties: false,
+} as const;
+const testHistoryResponse = {
+  type: 'object',
+  properties: {
+    success: { const: true },
+    data: {
+      type: 'object',
+      properties: {
+        priorOccurrenceCount: { type: 'integer' },
+        firstOccurrence: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: {
+                reportId: { type: 'string' },
+                createdAt: { type: 'string' },
+                displayNumber: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+                title: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+              },
+              required: ['reportId', 'createdAt', 'displayNumber', 'title'],
+              additionalProperties: false,
+            },
+            { type: 'null' },
+          ],
+        },
+      },
+      required: ['priorOccurrenceCount', 'firstOccurrence'],
+      additionalProperties: false,
+    },
+  },
+  required: ['success', 'data'],
+  additionalProperties: false,
+} as const;
+const routeSchema = (schema: FastifySchema): FastifySchema => schema;
 
 function feedbackRowToShared(
   row: {
@@ -104,7 +237,30 @@ function enqueueOrReuseTestAnalysis(args: {
 export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/llm/analyze-failed-test',
-    { preHandler: authorize(CAPABILITIES.contentLlm) },
+    {
+      preHandler: authorize(CAPABILITIES.contentLlm),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(z.object({ testId: z.string(), reportId: z.string() })),
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { const: true },
+              data: {
+                type: 'object',
+                properties: { taskId: { type: 'string' }, deduped: { type: 'boolean' } },
+                required: ['taskId', 'deduped'],
+                additionalProperties: false,
+              },
+            },
+            required: ['success', 'data'],
+            additionalProperties: false,
+          },
+        },
+      }),
+    },
     async (request, reply) => {
       try {
         const { testId, reportId } = request.body as { testId: string; reportId: string };
@@ -149,7 +305,24 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/feedback',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: toInputJsonSchema(GetFeedbackQuerySchema),
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { const: true },
+              data: { anyOf: [feedbackResponseSchema, { type: 'null' }] },
+            },
+            required: ['success', 'data'],
+            additionalProperties: false,
+          },
+        },
+      }),
+    },
     async (request, reply) => {
       const parsed = GetFeedbackQuerySchema.safeParse(request.query);
       if (!parsed.success) {
@@ -170,7 +343,22 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.put(
     '/api/llm/feedback',
-    { preHandler: authorize(CAPABILITIES.contentFeedback) },
+    {
+      preHandler: authorize(CAPABILITIES.contentFeedback),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(UpsertFeedbackRequestSchema),
+        response: {
+          200: {
+            type: 'object',
+            properties: { success: { const: true }, data: feedbackResponseSchema },
+            required: ['success', 'data'],
+            additionalProperties: false,
+          },
+        },
+      }),
+    },
     async (request, reply) => {
       const parsed = UpsertFeedbackRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -209,7 +397,15 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.delete(
     '/api/llm/feedback',
-    { preHandler: authorize(CAPABILITIES.contentFeedback) },
+    {
+      preHandler: authorize(CAPABILITIES.contentFeedback),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(DeleteFeedbackRequestSchema),
+        response: { 200: relatedFeedbackResponse },
+      }),
+    },
     async (request, reply) => {
       const parsed = DeleteFeedbackRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -226,7 +422,34 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.post(
     '/api/llm/regenerate',
-    { preHandler: authorize(CAPABILITIES.contentFeedback) },
+    {
+      preHandler: authorize(CAPABILITIES.contentFeedback),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: emptyRequestSchema,
+        body: toInputJsonSchema(FeedbackRegenerateRequestSchema),
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { const: true },
+              data: {
+                type: 'object',
+                properties: {
+                  taskId: { type: 'string' },
+                  deduped: { type: 'boolean' },
+                  cascadedReportTaskId: { type: 'string' },
+                },
+                required: ['taskId', 'deduped'],
+                additionalProperties: false,
+              },
+            },
+            required: ['success', 'data'],
+            additionalProperties: false,
+          },
+        },
+      }),
+    },
     async (request, reply) => {
       const parsed = FeedbackRegenerateRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -266,7 +489,14 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/feedback/related',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: toInputJsonSchema(GetRelatedFeedbackQuerySchema),
+        response: { 200: testHistoryResponse },
+      }),
+    },
     async (request, reply) => {
       const parsed = GetRelatedFeedbackQuerySchema.safeParse(request.query);
       if (!parsed.success) {
@@ -327,7 +557,21 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
 
   fastify.get(
     '/api/llm/test-history',
-    { preHandler: authorize(CAPABILITIES.view) },
+    {
+      preHandler: authorize(CAPABILITIES.view),
+      schema: routeSchema({
+        params: emptyRequestSchema,
+        querystring: toInputJsonSchema(
+          z.object({
+            testId: z.string().optional(),
+            reportId: z.string().optional(),
+            fileId: z.string().optional(),
+            errorSignature: z.string().optional(),
+          })
+        ),
+        response: { 200: successEnvelope },
+      }),
+    },
     async (request, reply) => {
       const { testId, reportId, fileId, errorSignature } = request.query as {
         testId?: string;

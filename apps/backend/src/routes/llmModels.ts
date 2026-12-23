@@ -48,6 +48,101 @@ const DiscoverSchema = z.union([
   }),
 ]);
 
+function zodJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const normalize = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(normalize);
+    if (!value || typeof value !== 'object') return value;
+    const result = Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, normalize(child)])
+    ) as Record<string, unknown>;
+    if (result.exclusiveMinimum === true) {
+      result.exclusiveMinimum = typeof result.minimum === 'number' ? result.minimum : 0;
+      delete result.minimum;
+    }
+    if (result.exclusiveMaximum === true) {
+      result.exclusiveMaximum = typeof result.maximum === 'number' ? result.maximum : 0;
+      delete result.maximum;
+    }
+    return result;
+  };
+  return normalize(z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input' })) as Record<
+    string,
+    unknown
+  >;
+}
+const ModelParamsSchema = z.object({ id: z.string().min(1) });
+const modelErrorResponse = {
+  type: 'object',
+  required: ['error'],
+  properties: {
+    error: { type: 'string' },
+    statusCode: { type: 'integer', const: 400 },
+    message: { type: 'string' },
+  },
+} as const;
+const requestValidationErrorResponse = {
+  type: 'object',
+  required: ['statusCode', 'error', 'message'],
+  properties: {
+    statusCode: { type: 'integer', const: 400 },
+    error: { type: 'string' },
+    message: { type: 'string' },
+  },
+} as const;
+const llmModelResponse = {
+  type: 'object',
+  required: [
+    'id',
+    'label',
+    'provider',
+    'baseUrl',
+    'apiKey',
+    'model',
+    'parallelRequests',
+    'multimodalMode',
+    'sortOrder',
+    'isPrimary',
+    'enabled',
+    'concurrencyGroupId',
+    'createdAt',
+    'updatedAt',
+  ],
+  properties: {
+    id: { type: 'string' },
+    label: { type: 'string' },
+    provider: { type: 'string', enum: ['openai', 'anthropic'] },
+    baseUrl: { type: 'string' },
+    apiKey: { type: 'string' },
+    model: { type: 'string' },
+    parallelRequests: { type: 'integer' },
+    maxTokens: { type: 'integer' },
+    contextWindow: { type: 'integer' },
+    multimodalMode: { type: 'string', enum: ['auto', 'force', 'disabled'] },
+    testAnalysisTemperature: { type: 'number' },
+    reportSummaryTemperature: { type: 'number' },
+    projectSummaryTemperature: { type: 'number' },
+    inputCostPerMTok: { type: 'number' },
+    outputCostPerMTok: { type: 'number' },
+    sortOrder: { type: 'integer' },
+    isPrimary: { type: 'boolean' },
+    enabled: { type: 'boolean' },
+    concurrencyGroupId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    lastTestedAt: { type: 'string' },
+    lastError: { type: 'string' },
+    circuit: {
+      type: 'object',
+      required: ['state', 'retryAt'],
+      properties: {
+        state: { type: 'string', enum: ['closed', 'open', 'half-open'] },
+        retryAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        reason: { type: 'string', enum: ['failures', 'rate_limit'] },
+      },
+    },
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+} as const;
+
 function nextSortOrder(): number {
   const rows = llmModelsDb.list();
   return rows.length === 0 ? 0 : Math.max(...rows.map((r) => r.sortOrder)) + 1;
@@ -66,83 +161,162 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
     const llmConfig = { preHandler: authorize(CAPABILITIES.configLlm) };
     const testModel = { preHandler: authorize(CAPABILITIES.testLlmModel) };
 
-    fastify.get('/api/config/llm-models', async () => {
-      return llmModelsDb.list().map(toLlmModel);
-    });
+    fastify.get(
+      '/api/config/llm-models',
+      {
+        schema: { response: { 200: { type: 'array', items: llmModelResponse } } },
+      },
+      async () => {
+        return llmModelsDb.list().map(toLlmModel);
+      }
+    );
 
-    fastify.post('/api/config/llm-models', llmConfig, async (request, reply) => {
-      const parsed = ModelBodySchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'invalid' });
-      }
-      const b = parsed.data;
-      if (!groupExists(b.concurrencyGroupId)) {
-        return reply.status(400).send({ error: 'concurrency group not found' });
-      }
-      const now = new Date().toISOString();
-      let apiKeyCipher: string | null = null;
-      if (b.apiKey && !MASK_RE.test(b.apiKey)) {
-        apiKeyCipher = encryptToken(b.apiKey);
-      } else if (b.sourceModelId) {
-        const sourceRow = llmModelsDb.get(b.sourceModelId);
-        if (sourceRow && sourceRow.baseUrl === b.baseUrl) apiKeyCipher = sourceRow.apiKeyCipher;
-      }
-      const row: LlmModelRow = {
-        id: randomUUID(),
-        label: b.label,
-        provider: b.provider,
-        baseUrl: b.baseUrl,
-        apiKeyCipher,
-        model: b.model,
-        parallelRequests: b.parallelRequests ?? 1,
-        maxTokens: b.maxTokens ?? null,
-        contextWindow: b.contextWindow ?? null,
-        multimodalMode: b.multimodalMode ?? 'auto',
-        testAnalysisTemperature: b.testAnalysisTemperature ?? null,
-        reportSummaryTemperature: b.reportSummaryTemperature ?? null,
-        projectSummaryTemperature: b.projectSummaryTemperature ?? null,
-        inputCostPerMTok: b.inputCostPerMTok ?? null,
-        outputCostPerMTok: b.outputCostPerMTok ?? null,
-        sortOrder: nextSortOrder(),
-        isPrimary: 0,
-        enabled: 0,
-        concurrencyGroupId: b.concurrencyGroupId ?? null,
-        lastTestedAt: null,
-        lastError: null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      llmModelsDb.insert(row);
-      llmAnalysisQueue.notifyConfigChanged();
-      return reply.status(201).send(toLlmModel(row));
-    });
-
-    fastify.post('/api/config/llm-models/discover', llmConfig, async (request, reply) => {
-      const parsed = DiscoverSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply
-          .status(400)
-          .send({ success: false, error: parsed.error.issues[0]?.message ?? 'invalid' });
-      }
-      const body = parsed.data;
-      let creds: { provider: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string };
-      if ('modelId' in body) {
-        const source = llmModelsDb.get(body.modelId);
-        if (!source) return reply.status(404).send({ success: false, error: 'model not found' });
-        creds = {
-          provider: source.provider as 'openai' | 'anthropic',
-          baseUrl: source.baseUrl,
-          apiKey: decryptToken(source.apiKeyCipher) ?? '',
+    fastify.post(
+      '/api/config/llm-models',
+      {
+        ...llmConfig,
+        schema: {
+          body: zodJsonSchema(ModelBodySchema),
+          response: { 201: llmModelResponse, 400: modelErrorResponse },
+        },
+      },
+      async (request, reply) => {
+        const parsed = ModelBodySchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'invalid' });
+        }
+        const b = parsed.data;
+        if (!groupExists(b.concurrencyGroupId)) {
+          return reply.status(400).send({ error: 'concurrency group not found' });
+        }
+        const now = new Date().toISOString();
+        let apiKeyCipher: string | null = null;
+        if (b.apiKey && !MASK_RE.test(b.apiKey)) {
+          apiKeyCipher = encryptToken(b.apiKey);
+        } else if (b.sourceModelId) {
+          const sourceRow = llmModelsDb.get(b.sourceModelId);
+          if (sourceRow && sourceRow.baseUrl === b.baseUrl) apiKeyCipher = sourceRow.apiKeyCipher;
+        }
+        const row: LlmModelRow = {
+          id: randomUUID(),
+          label: b.label,
+          provider: b.provider,
+          baseUrl: b.baseUrl,
+          apiKeyCipher,
+          model: b.model,
+          parallelRequests: b.parallelRequests ?? 1,
+          maxTokens: b.maxTokens ?? null,
+          contextWindow: b.contextWindow ?? null,
+          multimodalMode: b.multimodalMode ?? 'auto',
+          testAnalysisTemperature: b.testAnalysisTemperature ?? null,
+          reportSummaryTemperature: b.reportSummaryTemperature ?? null,
+          projectSummaryTemperature: b.projectSummaryTemperature ?? null,
+          inputCostPerMTok: b.inputCostPerMTok ?? null,
+          outputCostPerMTok: b.outputCostPerMTok ?? null,
+          sortOrder: nextSortOrder(),
+          isPrimary: 0,
+          enabled: 0,
+          concurrencyGroupId: b.concurrencyGroupId ?? null,
+          lastTestedAt: null,
+          lastError: null,
+          createdAt: now,
+          updatedAt: now,
         };
-      } else {
-        creds = { provider: body.provider, baseUrl: body.baseUrl, apiKey: body.apiKey };
+        llmModelsDb.insert(row);
+        llmAnalysisQueue.notifyConfigChanged();
+        return reply.status(201).send(toLlmModel(row));
       }
-      return llmService.discoverModels(creds);
-    });
+    );
+
+    fastify.post(
+      '/api/config/llm-models/discover',
+      {
+        ...llmConfig,
+        schema: {
+          body: zodJsonSchema(DiscoverSchema),
+          response: {
+            200: {
+              type: 'object',
+              required: ['success'],
+              properties: {
+                success: { type: 'boolean' },
+                error: { type: 'string' },
+                models: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['id'],
+                    properties: {
+                      id: { type: 'string' },
+                      name: { type: 'string' },
+                      contextLength: { type: 'integer' },
+                      inputCostPerMTok: { type: 'number' },
+                      outputCostPerMTok: { type: 'number' },
+                      isFree: { type: 'boolean' },
+                      modality: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+            400: {
+              oneOf: [
+                {
+                  type: 'object',
+                  required: ['success', 'error'],
+                  properties: {
+                    success: { type: 'boolean', const: false },
+                    error: { type: 'string' },
+                  },
+                },
+                requestValidationErrorResponse,
+              ],
+            },
+            404: {
+              type: 'object',
+              required: ['success', 'error'],
+              properties: { success: { type: 'boolean', const: false }, error: { type: 'string' } },
+            },
+          },
+        },
+      },
+      async (request, reply) => {
+        const parsed = DiscoverSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply
+            .status(400)
+            .send({ success: false, error: parsed.error.issues[0]?.message ?? 'invalid' });
+        }
+        const body = parsed.data;
+        let creds: { provider: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string };
+        if ('modelId' in body) {
+          const source = llmModelsDb.get(body.modelId);
+          if (!source) return reply.status(404).send({ success: false, error: 'model not found' });
+          creds = {
+            provider: source.provider as 'openai' | 'anthropic',
+            baseUrl: source.baseUrl,
+            apiKey: decryptToken(source.apiKeyCipher) ?? '',
+          };
+        } else {
+          creds = { provider: body.provider, baseUrl: body.baseUrl, apiKey: body.apiKey };
+        }
+        return llmService.discoverModels(creds);
+      }
+    );
 
     fastify.post<{ Params: { id: string } }>(
       '/api/config/llm-models/:id/duplicate',
-      llmConfig,
+      {
+        ...llmConfig,
+        schema: {
+          params: zodJsonSchema(ModelParamsSchema),
+          response: {
+            201: llmModelResponse,
+            400: modelErrorResponse,
+            404: modelErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const src = llmModelsDb.get(request.params.id);
         if (!src) return reply.status(404).send({ error: 'model not found' });
@@ -166,7 +340,14 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
 
     fastify.patch<{ Params: { id: string } }>(
       '/api/config/llm-models/:id',
-      llmConfig,
+      {
+        ...llmConfig,
+        schema: {
+          params: zodJsonSchema(ModelParamsSchema),
+          body: zodJsonSchema(UpdateBodySchema),
+          response: { 200: llmModelResponse, 400: modelErrorResponse, 404: modelErrorResponse },
+        },
+      },
       async (request, reply) => {
         const parsed = UpdateBodySchema.safeParse(request.body);
         if (!parsed.success) {
@@ -242,7 +423,18 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
 
     fastify.patch<{ Params: { id: string } }>(
       '/api/config/llm-models/:id/primary',
-      llmConfig,
+      {
+        ...llmConfig,
+        schema: {
+          params: zodJsonSchema(ModelParamsSchema),
+          response: {
+            200: llmModelResponse,
+            400: modelErrorResponse,
+            404: modelErrorResponse,
+            409: modelErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const model = llmModelsDb.get(request.params.id);
         if (!model) return reply.status(404).send({ error: 'model not found' });
@@ -255,26 +447,51 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
       }
     );
 
-    fastify.put('/api/config/llm-models/order', llmConfig, async (request, reply) => {
-      const parsed = ReorderSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'orderedIds must be a non-empty string array' });
+    fastify.put(
+      '/api/config/llm-models/order',
+      {
+        ...llmConfig,
+        schema: {
+          body: zodJsonSchema(ReorderSchema),
+          response: { 200: { type: 'array', items: llmModelResponse }, 400: modelErrorResponse },
+        },
+      },
+      async (request, reply) => {
+        const parsed = ReorderSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply.status(400).send({ error: 'orderedIds must be a non-empty string array' });
+        }
+        const orderedIds = parsed.data.orderedIds;
+        const currentIds = llmModelsDb.list().map((m) => m.id);
+        const sameSet =
+          orderedIds.length === currentIds.length &&
+          new Set(orderedIds).size === orderedIds.length &&
+          orderedIds.every((id) => currentIds.includes(id));
+        if (!sameSet) {
+          return reply.status(400).send({ error: 'orderedIds must list every model exactly once' });
+        }
+        return llmModelsDb.reorder(orderedIds).map(toLlmModel);
       }
-      const orderedIds = parsed.data.orderedIds;
-      const currentIds = llmModelsDb.list().map((m) => m.id);
-      const sameSet =
-        orderedIds.length === currentIds.length &&
-        new Set(orderedIds).size === orderedIds.length &&
-        orderedIds.every((id) => currentIds.includes(id));
-      if (!sameSet) {
-        return reply.status(400).send({ error: 'orderedIds must list every model exactly once' });
-      }
-      return llmModelsDb.reorder(orderedIds).map(toLlmModel);
-    });
+    );
 
     fastify.delete<{ Params: { id: string } }>(
       '/api/config/llm-models/:id',
-      llmConfig,
+      {
+        ...llmConfig,
+        schema: {
+          params: zodJsonSchema(ModelParamsSchema),
+          response: {
+            200: {
+              type: 'object',
+              required: ['id', 'deleted'],
+              properties: { id: { type: 'string' }, deleted: { type: 'boolean', const: true } },
+            },
+            400: modelErrorResponse,
+            404: modelErrorResponse,
+            409: modelErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const model = llmModelsDb.get(request.params.id);
         if (!model) return reply.status(404).send({ error: 'model not found' });
@@ -292,7 +509,25 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
 
     fastify.post<{ Params: { id: string } }>(
       '/api/config/llm-models/:id/test-connection',
-      testModel,
+      {
+        ...testModel,
+        schema: {
+          params: zodJsonSchema(ModelParamsSchema),
+          response: {
+            200: {
+              type: 'object',
+              required: ['success'],
+              properties: {
+                success: { type: 'boolean' },
+                error: { type: 'string' },
+                models: { type: 'array', items: { type: 'string' } },
+              },
+            },
+            400: modelErrorResponse,
+            404: modelErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const model = llmModelsDb.get(request.params.id);
         if (!model) return reply.status(404).send({ error: 'model not found' });

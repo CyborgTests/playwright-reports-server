@@ -30,6 +30,48 @@ const ssoPatchSchema = z.object({
 
 type ProviderInput = z.infer<typeof providerInputSchema>;
 
+const ssoErrorResponse = {
+  type: 'object',
+  required: ['success', 'error'],
+  properties: { success: { type: 'boolean', const: false }, error: { type: 'string' } },
+} as const;
+const requestValidationErrorResponse = {
+  type: 'object',
+  required: ['statusCode', 'error', 'message'],
+  properties: {
+    statusCode: { type: 'integer', const: 400 },
+    error: { type: 'string' },
+    message: { type: 'string' },
+  },
+} as const;
+const ssoSettingsResponse = {
+  type: 'object',
+  required: ['providers'],
+  properties: {
+    providers: {
+      type: 'object',
+      required: ['github', 'google', 'oidc'],
+      properties: Object.fromEntries(
+        OAUTH_PROVIDER_IDS.map((id) => [
+          id,
+          {
+            type: 'object',
+            required: ['enabled', 'clientId', 'mode', 'secretSet', 'allowedEmailDomains'],
+            properties: {
+              enabled: { type: 'boolean' },
+              clientId: { type: 'string' },
+              mode: { type: 'string', enum: ['invite_only', 'open'] },
+              issuerUrl: { type: 'string' },
+              secretSet: { type: 'boolean' },
+              allowedEmailDomains: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        ])
+      ),
+    },
+  },
+} as const;
+
 function normalizeDomains(input: string[]): string[] {
   const out = new Set<string>();
   for (const raw of input) {
@@ -78,14 +120,30 @@ function applyUpdate(
 }
 
 export async function registerSsoConfigRoutes(fastify: FastifyInstance) {
-  fastify.get('/api/config/sso', { preHandler: authorize(CAPABILITIES.configSso) }, async () => {
-    const cfg = await service.getConfig();
-    return { providers: toSettings(cfg.oauth) };
-  });
+  fastify.get(
+    '/api/config/sso',
+    {
+      preHandler: authorize(CAPABILITIES.configSso),
+      schema: { response: { 200: ssoSettingsResponse } },
+    },
+    async () => {
+      const cfg = await service.getConfig();
+      return { providers: toSettings(cfg.oauth) };
+    }
+  );
 
   fastify.patch(
     '/api/config/sso',
-    { preHandler: authorize(CAPABILITIES.configSso) },
+    {
+      preHandler: authorize(CAPABILITIES.configSso),
+      schema: {
+        body: z.toJSONSchema(ssoPatchSchema, { target: 'openapi-3.0', io: 'input' }),
+        response: {
+          200: ssoSettingsResponse,
+          400: { oneOf: [ssoErrorResponse, requestValidationErrorResponse] },
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const parsed = ssoPatchSchema.safeParse(request.body ?? {});
       if (!parsed.success) {
