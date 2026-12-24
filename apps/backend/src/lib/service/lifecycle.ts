@@ -17,6 +17,7 @@ import { getKysely } from './db/kysely.js';
 import { migrateToLatest } from './db/migrations/index.js';
 import { litestreamService } from './litestream.js';
 import { notificationScheduler } from './notifications/scheduler.js';
+import { type RecoveredTraces, recoverFromFullDisk, storageGuard } from './storageGuard.js';
 
 const createdLifecycle = Symbol.for('playwright.reports.lifecycle');
 const instance = globalThis as typeof globalThis & {
@@ -54,14 +55,40 @@ export class Lifecycle {
 
       // Build/upgrade the schema and run seed migrations.
       // Must happen after any Litestream restore (which swaps the DB file) and before the first query.
-      await migrateToLatest(getKysely());
+      let recovered: RecoveredTraces | null = null;
+      try {
+        await migrateToLatest(getKysely());
+      } catch (error) {
+        // SQLite can't open its database on a full volume. Free space and retry,
+        // or fail with the original error when space isn't what blocked it.
+        recovered = await recoverFromFullDisk(error);
+        await migrateToLatest(getKysely());
+      }
 
       // Auth bootstrap: open-mode warning, break-glass root row, seed key. Must
       // run after migrations and before serving requests.
       await initAuthBootstrap();
 
       await Promise.all([configCache.init(), reportDb.init(), resultDb.init()]);
+
+      if (recovered) {
+        // Recovery worked on a snapshot; the real rows are only writable now.
+        try {
+          reportDb.markAttachmentDeleted('trace', recovered.toMark);
+        } catch (error) {
+          console.error(
+            `[lifecycle] could not record the traces removed during recovery: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
       console.log('[lifecycle] Databases initialized successfully');
+
+      // A volume that filled up while the server was down is handled here, not
+      // by whichever write happens to fail first.
+      const { error: guardError } = await withError(storageGuard.enforceReserve('boot'));
+      if (guardError) {
+        console.error(`[lifecycle] storage guard failed at startup: ${guardError.message}`);
+      }
 
       // Fill the daily summary table (daily_test_totals) from historical test_runs
       try {

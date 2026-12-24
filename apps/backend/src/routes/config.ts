@@ -446,11 +446,16 @@ export async function registerConfigRoutes(fastify: FastifyInstance) {
           });
         }
 
-        const cronFields: ReadonlyArray<keyof ConfigFormData> = [
+        // Cleanup and storage-guard settings decide which jobs get scheduled.
+        const schedulerFields: ReadonlyArray<keyof ConfigFormData> = [
           ...CLEANUP_DAYS_KEYS,
           ...CLEANUP_SCHEDULE_KEYS,
+          'storageGuardEnabled',
+          'storageGuardMinFreePercent',
         ];
-        const cronConfigChanged = cronFields.some((field) => formData[field] !== undefined);
+        const schedulerConfigChanged = schedulerFields.some(
+          (field) => formData[field] !== undefined
+        );
 
         if (logoFileSaved && isCustomBrandingPath(logoFileSaved)) {
           const { error } = await withError(storage.uploadBrandingAsset(logoFileSaved));
@@ -528,7 +533,7 @@ export async function registerConfigRoutes(fastify: FastifyInstance) {
           await testManagementService.recalculateAllFlakinessScores();
         }
 
-        if (cronConfigChanged) {
+        if (schedulerConfigChanged) {
           await cronService.restart();
         }
 

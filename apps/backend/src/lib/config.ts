@@ -1,5 +1,9 @@
 import type { SiteWhiteLabelConfig } from '@playwright-reports/shared';
-import { DEFAULT_CLEANUP_SCHEDULES, FLAKINESS_THRESHOLDS } from '@playwright-reports/shared';
+import {
+  DEFAULT_CLEANUP_SCHEDULES,
+  FLAKINESS_THRESHOLDS,
+  STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT,
+} from '@playwright-reports/shared';
 import { defaultLinks } from '../config/site.js';
 
 export const defaultCronConfig = {
@@ -18,6 +22,7 @@ export const defaultConfig: SiteWhiteLabelConfig = {
   allowOpenRegistration: false,
   defaultUserRole: 'readonly',
   cron: { ...defaultCronConfig },
+  storageGuard: { enabled: false, minFreePercent: STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT },
   testManagement: {
     quarantineThresholdPercentage: FLAKINESS_THRESHOLDS.QUARANTINE_PERCENTAGE,
     warningThresholdPercentage: FLAKINESS_THRESHOLDS.WARNING_PERCENTAGE,

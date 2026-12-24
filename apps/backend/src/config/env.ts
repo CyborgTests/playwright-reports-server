@@ -51,6 +51,10 @@ export const env = cleanEnv(process.env, {
     desc: 'Default lookback window (days) for failure clustering when no explicit date range is given',
     default: 90,
   }),
+  STORAGE_GUARD_EMERGENCY_CLEANUP: bool({
+    desc: 'Let a boot blocked by a full data volume remove old traces even when the storage guard is disabled',
+    default: false,
+  }),
   // s3
   S3_ENDPOINT: str({ desc: 'S3 endpoint', default: undefined }),
   S3_ACCESS_KEY: str({

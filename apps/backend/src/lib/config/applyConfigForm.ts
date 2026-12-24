@@ -10,7 +10,9 @@ import {
   CLEANUP_SCHEDULE_KEYS,
   type CleanupWindowIssue,
   isCleanupConfirmed,
+  resolveStorageGuard,
   SCREENSHOTS_MAX_CAP,
+  STORAGE_GUARD_MIN_FREE_PERCENT,
   validateCleanupWindows,
 } from '@playwright-reports/shared';
 import { validateRouting } from '../llm/routing/index.js';
@@ -58,6 +60,8 @@ export interface ConfigFormData {
   llmCustomScreenshotParsePrompt?: string;
   llmScreenshotSources?: string;
   llmMaxScreenshots?: string;
+  storageGuardEnabled?: string;
+  storageGuardMinFreePercent?: string;
   testManagementQuarantineThresholdPercentage?: string;
   testManagementWarningThresholdPercentage?: string;
   testManagementAutoQuarantineEnabled?: string;
@@ -111,6 +115,8 @@ export const ALLOWED_CONFIG_FIELDS: ReadonlySet<keyof ConfigFormData> = new Set<
   'llmCustomScreenshotParsePrompt',
   'llmScreenshotSources',
   'llmMaxScreenshots',
+  'storageGuardEnabled',
+  'storageGuardMinFreePercent',
   'testManagementQuarantineThresholdPercentage',
   'testManagementWarningThresholdPercentage',
   'testManagementAutoQuarantineEnabled',
@@ -303,6 +309,34 @@ export function applyConfigFormData(
   const windowIssues = validateCleanupWindows(cron);
   if (windowIssues.length > 0) {
     return { status: 400, error: windowIssues[0].message, issues: windowIssues };
+  }
+
+  // Both fields are sent together; each still falls back to its stored value.
+  if (
+    formData.storageGuardEnabled !== undefined ||
+    formData.storageGuardMinFreePercent !== undefined
+  ) {
+    const current = resolveStorageGuard(config);
+    const percent = Number.parseInt(formData.storageGuardMinFreePercent ?? '', 10);
+    if (
+      formData.storageGuardMinFreePercent !== undefined &&
+      (!Number.isInteger(percent) ||
+        percent < STORAGE_GUARD_MIN_FREE_PERCENT.min ||
+        percent > STORAGE_GUARD_MIN_FREE_PERCENT.max)
+    ) {
+      return {
+        status: 400,
+        error: `Storage guard threshold must be a whole number from ${STORAGE_GUARD_MIN_FREE_PERCENT.min} to ${STORAGE_GUARD_MIN_FREE_PERCENT.max}`,
+      };
+    }
+    config.storageGuard = {
+      enabled:
+        formData.storageGuardEnabled === undefined
+          ? current.enabled
+          : formData.storageGuardEnabled === 'true',
+      minFreePercent:
+        formData.storageGuardMinFreePercent === undefined ? current.minFreePercent : percent,
+    };
   }
 
   config.testManagement ??= {};

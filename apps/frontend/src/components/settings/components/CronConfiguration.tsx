@@ -3,6 +3,7 @@ import {
   type CleanupKind,
   type CronConfig,
   DEFAULT_CLEANUP_SCHEDULES,
+  resolveStorageGuard,
   type ServerConfig,
 } from '@playwright-reports/shared';
 import { CalendarClock } from 'lucide-react';
@@ -10,10 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Separator } from '@/components/ui/separator';
 import type { EditableSettingsSection } from '../types';
 import CleanupRules from './CleanupRules';
 import { cleanupSummary } from './cleanup-helpers';
 import SettingsSectionHeader from './SettingsSectionHeader';
+import StorageGuardSettings from './StorageGuardSettings';
 
 interface CronConfigurationProps {
   config: ServerConfig;
@@ -121,6 +124,19 @@ export default function CronConfiguration({
             Reset schedules to defaults
           </Button>
         )}
+
+        <Separator />
+
+        <StorageGuardSettings
+          saved={resolveStorageGuard(config)}
+          draft={resolveStorageGuard(tempConfig)}
+          isEditing={isEditing}
+          onChange={(patch) =>
+            onUpdateTempConfig({
+              storageGuard: { ...resolveStorageGuard(tempConfig), ...patch },
+            })
+          }
+        />
       </CardContent>
     </Card>
   );

@@ -1,5 +1,10 @@
 import type { ServerConfig } from '@playwright-reports/shared';
-import { CLEANUP_KINDS, CLEANUP_RULES, CLEANUP_SCHEDULE_KEYS } from '@playwright-reports/shared';
+import {
+  CLEANUP_KINDS,
+  CLEANUP_RULES,
+  CLEANUP_SCHEDULE_KEYS,
+  STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT,
+} from '@playwright-reports/shared';
 import type { EditableSettingsSection } from './types';
 
 export interface ServerSectionFiles {
@@ -73,6 +78,12 @@ function serializeCron(fd: FormData, temp: ServerConfig): void {
   for (const key of CLEANUP_SCHEDULE_KEYS) {
     fd.append(key, cron[key] ?? '');
   }
+  const guard = temp.storageGuard;
+  fd.append('storageGuardEnabled', guard?.enabled === true ? 'true' : 'false');
+  fd.append(
+    'storageGuardMinFreePercent',
+    String(guard?.minFreePercent ?? STORAGE_GUARD_DEFAULT_MIN_FREE_PERCENT)
+  );
 }
 
 function serializeTestManagement(fd: FormData, temp: ServerConfig): void {
