@@ -12,6 +12,7 @@ import type {
 import { FLAKINESS_THRESHOLDS, ReportTestOutcomeEnum } from '@playwright-reports/shared';
 import { llmService } from '../../llm/index.js';
 import { extractFailureEvidence } from '../../parser/failure-extraction.js';
+import { releaseReportPayload } from '../../parser/report-payload.js';
 import type { ReportHistory } from '../../storage/types.js';
 import { withError } from '../../withError.js';
 import {
@@ -207,6 +208,15 @@ export class TestManagementService {
   }
 
   async processReport(report: ReportHistory): Promise<void> {
+    try {
+      await this.processReportTests(report);
+    } finally {
+      // Failure details are read through a cache; nothing needs this report's entry any more.
+      releaseReportPayload(report.reportID);
+    }
+  }
+
+  private async processReportTests(report: ReportHistory): Promise<void> {
     console.log(
       `[testManagement] Processing report ${report.reportID} for project ${report.project}`
     );

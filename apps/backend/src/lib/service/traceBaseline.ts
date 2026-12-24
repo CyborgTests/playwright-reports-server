@@ -36,7 +36,7 @@ export async function loadTraceArtifacts(
   const storagePath = reportDb.getStoragePath(reportId);
   const payload = await loadReportPayload(reportId, storagePath);
   if (!payload) return null;
-  const slice = extractFromReportPayload(payload, testId);
+  const slice = await extractFromReportPayload(payload, testId);
   const tracePath = slice ? traceAttachmentPath(slice) : undefined;
   if (!tracePath) return null;
   const zip = await openTraceZip(reportId, tracePath, storagePath);

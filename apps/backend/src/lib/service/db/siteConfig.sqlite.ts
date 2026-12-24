@@ -60,7 +60,15 @@ export class SiteConfigDatabase {
         }))
       )
       .compile();
-    this.db.prepare(compiled.sql).run(...compiled.parameters);
+    // Settings are saved rarely, so pay for a durable write. The connection normally
+    // runs with `synchronous = NORMAL`, where a commit reaches the disk only later and
+    // would not survive the host itself going down.
+    this.db.pragma('synchronous = FULL');
+    try {
+      this.db.prepare(compiled.sql).run(...compiled.parameters);
+    } finally {
+      this.db.pragma('synchronous = NORMAL');
+    }
   }
 }
 
