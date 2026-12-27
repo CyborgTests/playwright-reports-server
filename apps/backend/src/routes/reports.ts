@@ -45,6 +45,7 @@ import { compareReports } from '../lib/service/reportCompare.js';
 import { attachmentKindOf } from '../lib/storage/attachments.js';
 import { storage } from '../lib/storage/index.js';
 import {
+  skipStreamedBodyValidation,
   ValidationError,
   validateSchema,
   validationErrorDetails,
@@ -1506,6 +1507,7 @@ export async function registerReportRoutes(fastify: FastifyInstance) {
     fastify.post(
       '/api/report/upload',
       {
+        validatorCompiler: skipStreamedBodyValidation,
         schema: {
           tags: ['Reports'],
           summary: 'Upload a Playwright report archive',

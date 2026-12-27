@@ -162,6 +162,7 @@ const enrichedTaskSchema = {
     reportDisplayNumber: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
     reportTitle: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     testTitle: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    childCount: { type: 'integer' },
     childUsage: {
       type: 'array',
       items: {
@@ -177,7 +178,14 @@ const enrichedTaskSchema = {
     },
     etaFinishAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
-  required: [...taskRowRequired, 'reportDisplayNumber', 'reportTitle', 'testTitle', 'etaFinishAt'],
+  required: [
+    ...taskRowRequired,
+    'reportDisplayNumber',
+    'reportTitle',
+    'testTitle',
+    'childCount',
+    'etaFinishAt',
+  ],
   additionalProperties: false,
 };
 const usageTotalsSchema = responseObject(

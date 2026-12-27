@@ -360,7 +360,7 @@ export async function registerOAuthRoutes(fastify: FastifyInstance) {
             properties: { success: { type: 'boolean', const: true } },
           },
           400: {
-            oneOf: [
+            anyOf: [
               {
                 type: 'object',
                 required: ['success', 'error'],

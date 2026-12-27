@@ -66,7 +66,7 @@ const testResponseSchema = {
     project: { type: 'string' },
     title: { type: 'string' },
     createdAt: { type: 'string' },
-    flakinessResetAt: { type: 'string' },
+    flakinessResetAt: { type: 'string', nullable: true },
     projectName: { type: 'string', nullable: true },
     suitePath: { type: 'string', nullable: true },
     tags: { type: 'string', nullable: true },

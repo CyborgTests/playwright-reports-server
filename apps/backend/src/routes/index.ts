@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { sendApiError } from '../lib/apiError.js';
 import { registerAdminRoutes } from './admin.js';
 import { registerAnalyticsRoutes } from './analytics.js';
 import { registerApiKeysRoutes } from './apiKeys.js';
@@ -27,6 +28,8 @@ import { registerTestsRoutes } from './tests.js';
 import { registerUsersRoutes } from './users.js';
 
 export async function registerApiRoutes(fastify: FastifyInstance) {
+  fastify.setErrorHandler(sendApiError);
+
   fastify.addHook('onRoute', (route) => {
     if (!route.url.startsWith('/api/')) return;
 

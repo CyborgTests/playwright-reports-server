@@ -23,7 +23,7 @@ export interface OverviewStats {
 
 export interface RunHealthMetric {
   runId: string;
-  timestamp: Date;
+  timestamp: string;
   totalTests: number;
   passed: number;
   failed: number;

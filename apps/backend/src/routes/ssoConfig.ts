@@ -140,7 +140,7 @@ export async function registerSsoConfigRoutes(fastify: FastifyInstance) {
         body: z.toJSONSchema(ssoPatchSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
           200: ssoSettingsResponse,
-          400: { oneOf: [ssoErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [ssoErrorResponse, requestValidationErrorResponse] },
         },
       },
     },

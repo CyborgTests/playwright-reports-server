@@ -11,6 +11,7 @@ import { reportResultsDb } from '../lib/service/db/index.js';
 import { service } from '../lib/service/index.js';
 import { DEFAULT_STREAM_CHUNK_SIZE } from '../lib/storage/constants.js';
 import {
+  skipStreamedBodyValidation,
   ValidationError,
   validateSchema,
   validationErrorDetails,
@@ -306,6 +307,7 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
     fastify.put(
       '/api/result/upload',
       {
+        validatorCompiler: skipStreamedBodyValidation,
         schema: {
           tags: ['Results'],
           summary: 'Upload a Playwright result archive',
@@ -337,7 +339,16 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
                 data: {
                   type: 'object',
                   properties: {
-                    generatedReport: { type: 'object', nullable: true },
+                    generatedReport: {
+                      type: 'object',
+                      nullable: true,
+                      required: ['reportId', 'reportUrl', 'metadata'],
+                      properties: {
+                        reportId: { type: 'string' },
+                        reportUrl: { type: 'string' },
+                        metadata: { type: 'object', additionalProperties: true },
+                      },
+                    },
                   },
                   additionalProperties: true,
                 },

@@ -10,6 +10,7 @@ import {
   CLEANUP_DAYS_KEYS,
   CLEANUP_SCHEDULE_KEYS,
   EDITABLE_ROLES,
+  LLM_PROVIDER_TYPES,
   ROLES,
   type Role,
 } from '@playwright-reports/shared';
@@ -31,6 +32,7 @@ import { service } from '../lib/service/index.js';
 import { testManagementService } from '../lib/service/test-management/index.js';
 import { DATA_FOLDER } from '../lib/storage/constants.js';
 import { storage } from '../lib/storage/index.js';
+import { skipStreamedBodyValidation } from '../lib/validation/index.js';
 import { withError } from '../lib/withError.js';
 import { type AuthRequest, authorize, isAuthenticated } from './auth.js';
 
@@ -189,7 +191,7 @@ const publicConfigResponse = {
     },
     cron: {
       type: 'object',
-      additionalProperties: { anyOf: [{ type: 'integer' }, { type: 'object' }] },
+      additionalProperties: true,
     },
     testManagement: {
       type: 'object',
@@ -223,7 +225,7 @@ const publicConfigResponse = {
               properties: {
                 id: { type: 'string' },
                 label: { type: 'string' },
-                provider: { type: 'string', enum: ['openai', 'anthropic'] },
+                provider: { type: 'string', enum: LLM_PROVIDER_TYPES },
                 model: { type: 'string' },
               },
             },
@@ -371,6 +373,7 @@ export async function registerConfigRoutes(fastify: FastifyInstance) {
     '/api/config',
     {
       preHandler: authorize(CAPABILITIES.configServer),
+      validatorCompiler: skipStreamedBodyValidation,
       schema: {
         consumes: ['multipart/form-data'],
         body: {

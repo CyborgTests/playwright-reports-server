@@ -403,7 +403,7 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
         body: toInputJsonSchema(DeleteFeedbackRequestSchema),
-        response: { 200: relatedFeedbackResponse },
+        response: { 200: successEnvelope },
       }),
     },
     async (request, reply) => {
@@ -494,7 +494,7 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
       schema: routeSchema({
         params: emptyRequestSchema,
         querystring: toInputJsonSchema(GetRelatedFeedbackQuerySchema),
-        response: { 200: testHistoryResponse },
+        response: { 200: relatedFeedbackResponse },
       }),
     },
     async (request, reply) => {
@@ -569,7 +569,7 @@ export async function registerLlmFeedbackRoutes(fastify: FastifyInstance) {
             errorSignature: z.string().optional(),
           })
         ),
-        response: { 200: successEnvelope },
+        response: { 200: testHistoryResponse },
       }),
     },
     async (request, reply) => {
