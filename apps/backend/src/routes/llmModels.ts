@@ -110,7 +110,7 @@ const llmModelResponse = {
   properties: {
     id: { type: 'string' },
     label: { type: 'string' },
-    provider: { type: 'string', enum: LLM_PROVIDER_TYPES },
+    provider: { type: 'string', enum: [...LLM_PROVIDER_TYPES] },
     baseUrl: { type: 'string' },
     apiKey: { type: 'string' },
     model: { type: 'string' },
