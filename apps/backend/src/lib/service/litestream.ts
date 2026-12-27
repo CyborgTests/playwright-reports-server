@@ -11,9 +11,65 @@ import {
 import { BlobServiceClient, StorageSharedKeyCredential } from '@azure/storage-blob';
 import { STORAGE_TYPES } from '@playwright-reports/shared';
 import { env } from '../../config/env.js';
+import { isAwsS3Endpoint, resolveStaticS3Credentials } from '../storage/s3Credentials.js';
 import { withError } from '../withError.js';
 
 const PREFLIGHT_KEY = 'litestream/.preflight-canary';
+
+const y = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+export interface S3ReplicaOptions {
+  bucket: string;
+  path: string;
+  region: string;
+  /** Full endpoint URL including scheme and port, or empty to use the AWS default. */
+  endpointUrl: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}
+
+/**
+ * Builds the S3 replica block of the Litestream config.
+ *
+ * Static keys are written only when both are provided. Without them the block
+ * carries no credentials, so Litestream (aws-sdk-go) resolves them from its
+ * default chain, e.g. the web identity token projected by IRSA on EKS.
+ *
+ * In that mode an explicit AWS S3 endpoint is dropped as well. aws-sdk-go
+ * applies a custom endpoint to every service, including the STS call behind
+ * AssumeRoleWithWebIdentity, which then fails against the S3 host. The SDK
+ * resolves the same S3 endpoint from the region, so nothing is lost. Endpoints
+ * of S3-compatible services (MinIO, GCS, ...) are always kept, and so is any
+ * endpoint when static keys are used.
+ */
+export function buildS3ReplicaLines(options: S3ReplicaOptions): string[] {
+  const credentials = resolveStaticS3Credentials(options.accessKeyId, options.secretAccessKey);
+
+  const lines = [`      - url: ${y(`s3://${options.bucket}/${options.path}/metadata.db`)}`];
+
+  if (credentials) {
+    lines.push(
+      `        access-key-id: ${y(credentials.accessKeyId)}`,
+      `        secret-access-key: ${y(credentials.secretAccessKey)}`
+    );
+  }
+
+  lines.push(`        region: ${y(options.region)}`);
+
+  if (options.endpointUrl && (credentials || !isAwsS3Endpoint(options.endpointUrl))) {
+    lines.push(`        endpoint: ${y(options.endpointUrl)}`);
+  }
+
+  lines.push(
+    '        force-path-style: true',
+    '        sync-interval: 1s',
+    '        snapshot-interval: 3h',
+    '        retention: 24h',
+    '        retention-check-interval: 1h'
+  );
+
+  return lines;
+}
 
 const litestreamProcess = Symbol.for('playwright.reports.litestream');
 const instance = globalThis as typeof globalThis & {
@@ -48,7 +104,6 @@ export class LitestreamService {
 
   private generateConfig(): string {
     const absoluteDbPath = path.resolve(this.dbPath);
-    const y = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
     let comment: string;
     let replicaLines: string[];
@@ -79,13 +134,9 @@ export class LitestreamService {
       const region = env.S3_REGION || 'us-east-1';
       const endpoint = env.S3_ENDPOINT;
       const port = env.S3_PORT;
-      const accessKeyId = env.S3_ACCESS_KEY;
-      const secretAccessKey = env.S3_SECRET_KEY;
 
-      if (!bucket || !accessKeyId || !secretAccessKey) {
-        throw new Error(
-          'Missing required S3 configuration for Litestream: S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY'
-        );
+      if (!bucket) {
+        throw new Error('Missing required S3 configuration for Litestream: S3_BUCKET');
       }
 
       const protocol = endpoint?.startsWith('http') ? '' : env.S3_USE_SSL ? 'https://' : 'http://';
@@ -96,22 +147,14 @@ export class LitestreamService {
         : '';
 
       comment = '# Litestream configuration for SQLite replication to S3';
-      replicaLines = [
-        `      - url: ${y(`s3://${bucket}/${s3Path}/metadata.db`)}`,
-        `        access-key-id: ${y(accessKeyId)}`,
-        `        secret-access-key: ${y(secretAccessKey)}`,
-        `        region: ${y(region)}`,
-      ];
-      if (endpointUrl) {
-        replicaLines.push(`        endpoint: ${y(endpointUrl)}`);
-      }
-      replicaLines.push(
-        '        force-path-style: true',
-        '        sync-interval: 1s',
-        '        snapshot-interval: 3h',
-        '        retention: 24h',
-        '        retention-check-interval: 1h'
-      );
+      replicaLines = buildS3ReplicaLines({
+        bucket,
+        path: s3Path,
+        region,
+        endpointUrl,
+        accessKeyId: env.S3_ACCESS_KEY,
+        secretAccessKey: env.S3_SECRET_KEY,
+      });
     }
 
     return `${comment}
@@ -155,15 +198,16 @@ ${replicaLines.join('\n')}
    */
   private async preflightS3(): Promise<void> {
     const endpoint = env.S3_ENDPOINT;
-    const accessKey = env.S3_ACCESS_KEY;
-    const secretKey = env.S3_SECRET_KEY;
     const bucket = env.S3_BUCKET;
 
-    if (!endpoint || !accessKey || !secretKey || !bucket) {
+    if (!endpoint || !bucket) {
       throw new Error(
-        '[litestream] preflight failed: S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY, and S3_BUCKET are required when DATA_STORAGE=s3'
+        '[litestream] preflight failed: S3_ENDPOINT and S3_BUCKET are required when DATA_STORAGE=s3'
       );
     }
+
+    // Without static keys the SDK default provider chain supplies credentials.
+    const credentials = resolveStaticS3Credentials(env.S3_ACCESS_KEY, env.S3_SECRET_KEY);
 
     const protocol = env.S3_USE_SSL ? 'https://' : 'http://';
     const endpointUrl = env.S3_PORT
@@ -173,7 +217,7 @@ ${replicaLines.join('\n')}
     const client = new S3Client({
       region: env.S3_REGION || 'us-east-1',
       endpoint: endpointUrl,
-      credentials: { accessKeyId: accessKey, secretAccessKey: secretKey },
+      ...(credentials && { credentials }),
       forcePathStyle: true,
     });
 

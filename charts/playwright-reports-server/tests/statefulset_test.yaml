@@ -166,13 +166,36 @@ tests:
             emptyDir:
               sizeLimit: 5Gi
 
-  - it: s3 storage requires an endpoint and a credentials Secret
+  - it: s3 storage requires an endpoint
     template: statefulset.yaml
     set:
       storage.type: s3
     asserts:
       - failedTemplate:
           errorMessage: storage.s3.endpoint is required with storage.type=s3
+
+  - it: s3 storage without a credentials Secret leaves the keys to the AWS default credential chain
+    template: statefulset.yaml
+    set:
+      storage.type: s3
+      storage.s3.endpoint: s3.us-west-2.amazonaws.com
+      storage.s3.region: us-west-2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_ENDPOINT
+            value: s3.us-west-2.amazonaws.com
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_ACCESS_KEY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_SECRET_KEY
+          any: true
 
   - it: rejects an unknown storage type (values schema)
     template: statefulset.yaml

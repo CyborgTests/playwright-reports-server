@@ -72,7 +72,7 @@ storage:
     bucket: playwright-reports-server
     # -- Use HTTPS to the endpoint.
     useSSL: true
-    # -- Existing Secret with the access and secret keys (required with `storage.type: s3`).
+    # -- Existing Secret with the access and secret keys. Leave empty to use the AWS default credential chain (e.g. IRSA via `serviceAccount.annotations`).
     existingSecret: ""
     # -- Key of the access key in the Secret.
     accessKeyKey: S3_ACCESS_KEY

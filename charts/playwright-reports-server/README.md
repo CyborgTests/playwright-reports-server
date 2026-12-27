@@ -37,6 +37,25 @@ storage:
     existingSecret: reports-s3   # keys S3_ACCESS_KEY, S3_SECRET_KEY
 ```
 
+On AWS you can skip the Secret and let the AWS SDK resolve credentials itself, for example
+with IAM Roles for Service Accounts (IRSA). Leave `existingSecret` empty and annotate the
+ServiceAccount with the role:
+
+```yaml
+storage:
+  type: s3
+  s3:
+    endpoint: s3.us-west-2.amazonaws.com
+    region: us-west-2
+    bucket: playwright-reports
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/playwright-reports
+```
+
+See [Storage -> Credentials](https://cyborgtests.github.io/playwright-reports-server/Storage#credentials)
+for what the role needs and the Litestream caveats.
+
 The server runs as a single-replica StatefulSet: SQLite has a single writer, and the
 StatefulSet never starts the new pod before the old one is gone. The claim template is
 immutable: to grow the volume, resize the PVC itself (`data-<fullname>-0`).
@@ -104,7 +123,7 @@ Kubernetes: `>=1.25.0-0`
 | storage.s3.accessKeyKey | string | `"S3_ACCESS_KEY"` | Key of the access key in the Secret. |
 | storage.s3.bucket | string | `"playwright-reports-server"` | Bucket (pre-created). |
 | storage.s3.endpoint | string | `""` | S3 endpoint, hostname only (no scheme). |
-| storage.s3.existingSecret | string | `""` | Existing Secret with the access and secret keys (required with `storage.type: s3`). |
+| storage.s3.existingSecret | string | `""` | Existing Secret with the access and secret keys. Leave empty to use the AWS default credential chain (e.g. IRSA via `serviceAccount.annotations`). |
 | storage.s3.port | string | `""` | Custom port of the endpoint (self-hosted object storage). |
 | storage.s3.region | string | `"us-east-1"` | Region (`auto` for Google Cloud Storage). |
 | storage.s3.secretKeyKey | string | `"S3_SECRET_KEY"` | Key of the secret key in the Secret. |

@@ -75,9 +75,35 @@ The reporter fills in `shardCurrent` and `shardTotal` from Playwright's `--shard
 
 **!NB**:
 - **A missing shard means no report.** If a runner dies and shard 3 of 4 never arrives, the merge never happens. The orphan blobs sit there until [cleanup](./Cleanup) deletes them.
-- **`testRun` must be unique per actual run.** Reuse it across CI runs and you get a report that looks correct but is silently merged from blobs you didn't intend. Use a timestamp, GitHub run ID, anything unique.
+- **`testRun` must be unique per actual run.** Reuse it across CI runs and you get a report that looks correct but is silently merged from blobs you didn't intend. Use an identifier that changes on every attempt, including retries.
 
 For non-sharded runs, leave `shardTotal` empty (or `1`). `triggerReportGeneration: true` generates the report from the single blob immediately.
+
+### GitHub Actions reruns and browser matrices
+
+[GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables) preserves `GITHUB_RUN_ID` when you rerun a workflow and increments `GITHUB_RUN_ATTEMPT`. Include both so a blob left behind by an interrupted attempt cannot complete a report for a later attempt. If you want one report per browser runtime, include a stable value for that runtime. Set it to the same value on every shard in the group, such as `local-chrome` or `remote-chrome`, without the shard number. If the workflow runs separate sharded suites for the same runtime, include the suite name as well.
+
+```ts
+const browserRuntime = process.env.PWRS_BROWSER_RUNTIME; // workflow matrix value
+
+const shardOptions = {
+  resultDetails: {
+    project: 'web',
+    testRun: [
+      process.env.GITHUB_REPOSITORY_ID,
+      process.env.GITHUB_RUN_ID,
+      process.env.GITHUB_RUN_ATTEMPT,
+      browserRuntime,
+    ].join('-'),
+    browserRuntime,
+  },
+  triggerReportGeneration: true,
+};
+```
+
+Spread `shardOptions` into your reporter options. For example, if both local Chrome and a [hosted Chrome desktop with a CDP endpoint](https://cloudbrowser.tv/virtual-browser#virtual-browser-automation) run two shards, each runtime produces its own two-shard report. Use the runtime label as report metadata and supply the CDP endpoint to Playwright separately as a CI secret.
+
+To produce a fresh merged report after an interrupted attempt, rerun every shard in that group. Rerunning a single failed shard cannot fill in a blob for another shard from the earlier attempt.
 
 ---
 

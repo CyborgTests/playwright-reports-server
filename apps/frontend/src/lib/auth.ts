@@ -33,6 +33,7 @@ export interface SessionResponse {
 export interface AuthResult {
   ok: boolean;
   error?: string;
+  field?: string;
   user?: AuthUser;
 }
 
@@ -47,6 +48,7 @@ async function postAuth(path: string, body: unknown): Promise<AuthResult> {
   return {
     ok: response.ok,
     error: response.ok ? undefined : result.error,
+    field: result.field,
     user: result.user,
   };
 }
