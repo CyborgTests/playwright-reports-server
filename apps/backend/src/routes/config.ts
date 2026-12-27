@@ -191,6 +191,21 @@ const publicConfigResponse = {
     },
     cron: {
       type: 'object',
+      properties: {
+        ...Object.fromEntries(CLEANUP_DAYS_KEYS.map((key) => [key, { type: 'integer' }])),
+        ...Object.fromEntries(CLEANUP_SCHEDULE_KEYS.map((key) => [key, { type: 'string' }])),
+        cleanupConfirmations: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            required: ['confirmedAt', 'confirmedDays'],
+            properties: {
+              confirmedAt: { type: 'string' },
+              confirmedDays: { type: 'integer' },
+            },
+          },
+        },
+      },
       additionalProperties: true,
     },
     testManagement: {
@@ -225,7 +240,7 @@ const publicConfigResponse = {
               properties: {
                 id: { type: 'string' },
                 label: { type: 'string' },
-                provider: { type: 'string', enum: LLM_PROVIDER_TYPES },
+                provider: { type: 'string', enum: [...LLM_PROVIDER_TYPES] },
                 model: { type: 'string' },
               },
             },

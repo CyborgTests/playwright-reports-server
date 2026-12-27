@@ -346,7 +346,7 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
                       properties: {
                         reportId: { type: 'string' },
                         reportUrl: { type: 'string' },
-                        metadata: { type: 'object', additionalProperties: true },
+                        metadata: { type: 'object', additionalProperties: { type: 'string' } },
                       },
                     },
                   },

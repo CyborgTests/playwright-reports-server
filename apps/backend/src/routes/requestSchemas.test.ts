@@ -61,6 +61,14 @@ describe('request schemas', () => {
     });
   }
 
+  it('returns cleanup cron schedules in the public config response', async () => {
+    const response = await fastify.inject('/api/config');
+    assert.equal(response.statusCode, 200, response.body);
+    const { cron } = response.json();
+    assert.equal(typeof cron.reportExpireCronSchedule, 'string');
+    assert.equal(typeof cron.resultExpireCronSchedule, 'string');
+  });
+
   for (const provider of LLM_PROVIDER_TYPES) {
     it(`returns models of provider ${provider}`, async () => {
       const created = await fastify.inject({
