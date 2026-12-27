@@ -17,7 +17,7 @@ export const signinSchema = z.object({
 });
 
 export const setupSchema = z.object({
-  apiToken: z.string().min(1),
+  apiToken: z.string().min(1, 'Server API token is required'),
   username,
   password,
 });

@@ -56,7 +56,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- if eq .Values.storage.type "s3" }}
 {{- if not .Values.storage.s3.endpoint }}{{ fail "storage.s3.endpoint is required with storage.type=s3" }}{{ end }}
-{{- if not .Values.storage.s3.existingSecret }}{{ fail "storage.s3.existingSecret is required with storage.type=s3" }}{{ end }}
 {{- end }}
 {{- if and .Values.auth.enabled (not .Values.auth.existingSecret) }}
 {{- if or (not .Values.auth.apiToken) (not .Values.auth.authSecret) }}

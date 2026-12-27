@@ -46,7 +46,11 @@ import {
 const authErrorResponse = {
   type: 'object',
   required: ['success', 'error'],
-  properties: { success: { type: 'boolean', const: false }, error: { type: 'string' } },
+  properties: {
+    success: { type: 'boolean', const: false },
+    error: { type: 'string' },
+    field: { type: 'string' },
+  },
 } as const;
 const authNotFoundResponse = {
   type: 'object',
@@ -89,10 +93,13 @@ function rateLimited(reply: FastifyReply, name: string, ip: string): boolean {
   return true;
 }
 
+// Routes with a body use attachValidation: their handlers validate with zod and
+// return its specific messages (and `field`), which the login screens display.
 export async function registerAuthRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/auth/signin',
     {
+      attachValidation: true,
       schema: {
         body: z.toJSONSchema(signinSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
@@ -101,7 +108,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
             required: ['success', 'user'],
             properties: { success: { type: 'boolean', const: true }, user: authUserResponse },
           },
-          400: { oneOf: [authErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [authErrorResponse, requestValidationErrorResponse] },
           401: authErrorResponse,
           429: authErrorResponse,
         },
@@ -153,6 +160,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/auth/setup',
     {
+      attachValidation: true,
       schema: {
         body: z.toJSONSchema(setupSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
@@ -161,7 +169,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
             required: ['success', 'user'],
             properties: { success: { type: 'boolean', const: true }, user: authUserResponse },
           },
-          400: { oneOf: [authErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [authErrorResponse, requestValidationErrorResponse] },
           403: authErrorResponse,
           404: authNotFoundResponse,
           409: authErrorResponse,
@@ -181,11 +189,14 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
         return reply.code(400).send({
           success: false,
           error: parsed.error.issues[0]?.message ?? 'Invalid setup payload',
+          field: parsed.error.issues[0]?.path[0],
         });
       }
       const { apiToken, username, password } = parsed.data;
       if (!env.API_TOKEN || !safeEqual(apiToken, env.API_TOKEN)) {
-        return reply.code(403).send({ success: false, error: 'Invalid setup token' });
+        return reply
+          .code(403)
+          .send({ success: false, error: 'Invalid setup token', field: 'apiToken' });
       }
 
       const passwordHash = await hashPassword(password);
@@ -211,6 +222,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/auth/register',
     {
+      attachValidation: true,
       schema: {
         body: z.toJSONSchema(registerSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
@@ -219,7 +231,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
             required: ['success', 'user'],
             properties: { success: { type: 'boolean', const: true }, user: authUserResponse },
           },
-          400: { oneOf: [authErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [authErrorResponse, requestValidationErrorResponse] },
           403: authErrorResponse,
           404: authNotFoundResponse,
           409: authErrorResponse,
@@ -290,6 +302,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/auth/change-password',
     {
+      attachValidation: true,
       schema: {
         body: z.toJSONSchema(changePasswordSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
@@ -298,7 +311,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
             required: ['success', 'user'],
             properties: { success: { type: 'boolean', const: true }, user: authUserResponse },
           },
-          400: { oneOf: [authErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [authErrorResponse, requestValidationErrorResponse] },
           401: authErrorResponse,
           404: authNotFoundResponse,
           429: authErrorResponse,
@@ -342,6 +355,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/auth/reset',
     {
+      attachValidation: true,
       schema: {
         body: z.toJSONSchema(resetCompleteSchema, { target: 'openapi-3.0', io: 'input' }),
         response: {
@@ -350,7 +364,7 @@ export async function registerAuthRoutes(fastify: FastifyInstance) {
             required: ['success'],
             properties: { success: { type: 'boolean', const: true } },
           },
-          400: { oneOf: [authErrorResponse, requestValidationErrorResponse] },
+          400: { anyOf: [authErrorResponse, requestValidationErrorResponse] },
           404: authNotFoundResponse,
         },
       },
