@@ -329,6 +329,10 @@ class Service {
     return uploadResult(filename, stream, options);
   }
 
+  /**
+   * Register an uploaded result. For a shard, `runResults` holds the results of
+   * its run as of this insert, so exactly one upload sees the run complete.
+   */
   public async saveResultDetails(resultID: string, resultDetails: ResultDetails, size: number) {
     const result: Result = {
       resultID,
@@ -339,9 +343,17 @@ class Service {
       size: bytesToString(size),
     } as Result;
 
+    if (resultDetails?.shardTotal) {
+      const runResults = resultDb.onShardCreated(result, {
+        testRun: resultDetails.testRun,
+        project: resultDetails.project,
+      });
+      return { result, runResults };
+    }
+
     resultDb.onCreated(result);
 
-    return result;
+    return { result, runResults: [result] };
   }
 
   public async getResultsProjects(): Promise<string[]> {

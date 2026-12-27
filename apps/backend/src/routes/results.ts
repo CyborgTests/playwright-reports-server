@@ -178,19 +178,20 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'upload result failed: No result data' });
       }
 
-      const { result: uploadResult, error: uploadResultDetailsError } = await withError(
+      const { result: saved, error: uploadResultDetailsError } = await withError(
         service.saveResultDetails(resultID, result.details, result.fileSize)
       );
 
-      if (uploadResultDetailsError) {
-        await rollback(`saveResultDetails failed: ${uploadResultDetailsError.message}`);
+      if (uploadResultDetailsError || !saved) {
+        const reason = uploadResultDetailsError?.message ?? 'No result data';
+        await rollback(`saveResultDetails failed: ${reason}`);
         return reply.status(400).send({
-          error: `upload result details failed: ${uploadResultDetailsError.message}`,
+          error: `upload result details failed: ${reason}`,
         });
       }
 
       const { result: generatedReport, error: reportError } = await withError(
-        maybeGenerateReport(resultID, result.details)
+        maybeGenerateReport(saved.runResults, result.details)
       );
 
       if (reportError) {
@@ -208,7 +209,7 @@ export async function registerResultRoutes(fastify: FastifyInstance) {
       return reply.status(200).send({
         message: 'Success',
         data: {
-          ...uploadResult,
+          ...saved.result,
           generatedReport,
         },
       });
@@ -271,7 +272,7 @@ async function processMultipartAndUpload(
 }
 
 async function maybeGenerateReport(
-  resultId: string,
+  runResults: Result[],
   resultDetails: Record<string, string>
 ): Promise<unknown> {
   const enabledReportGeneration = resultDetails.triggerReportGeneration === 'true';
@@ -284,30 +285,14 @@ async function maybeGenerateReport(
     return null;
   }
 
-  const resultQuery = shouldGenerateForSingleRun
-    ? {
-        search: resultId,
-      }
-    : { testRun: resultDetails.testRun, project: resultDetails.project };
-
-  const { result: results, error: resultsError } = await withError(service.getResults(resultQuery));
-
-  if (resultsError) {
-    throw new Error(`failed to generate report: ${resultsError.message}`);
-  }
-
-  const testRunResults = results?.results;
-
-  console.log(
-    `[upload] found ${testRunResults?.length} results for test run ${resultDetails.testRun}`
-  );
+  console.log(`[upload] found ${runResults.length} results for test run ${resultDetails.testRun}`);
 
   const expected = shouldGenerateForSingleRun ? 1 : Number.parseInt(resultDetails.shardTotal, 10);
-  if (testRunResults?.length !== expected) {
+  if (runResults.length !== expected) {
     return null;
   }
 
-  const ids = testRunResults.map((result: Result) => result.resultID);
+  const ids = runResults.map((result: Result) => result.resultID);
 
   console.log(`[upload] triggering report generation for ${resultDetails.testRun}`);
 
