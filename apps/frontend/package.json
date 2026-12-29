@@ -1,6 +1,6 @@
 {
   "name": "@playwright-reports/frontend",
-  "version": "6.2.0",
+  "version": "6.4.0",
   "description": "Playwright Reports Server Frontend",
   "type": "module",
   "scripts": {

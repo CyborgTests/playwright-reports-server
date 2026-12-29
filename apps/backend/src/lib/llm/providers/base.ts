@@ -27,6 +27,7 @@ function parseRetryAfterMs(headerValue: string | null): number | undefined {
 }
 
 export abstract class LLMProvider extends BaseProvider {
+  protected readonly redirect: RequestInit['redirect'] = 'follow';
   protected abstract getApiEndpoint(): string;
   protected abstract getModelsEndpoint(): string;
   protected abstract getDefaultHeaders(): Record<string, string>;
@@ -233,6 +234,7 @@ export abstract class LLMProvider extends BaseProvider {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify(this.formatRequestBody(request)),
+        redirect: this.redirect,
         signal,
       })
     );

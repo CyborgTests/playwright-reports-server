@@ -8,13 +8,21 @@ Failure analysis is optional and **off by default**. Configure a provider in `Se
 
 ## Providers
 
-Two generic API formats, plus Cursor, which has its own protocol:
+Choose a provider to match the server's API and how it verifies access.
 
 - **Anthropic**: `https://api.anthropic.com/v1` (or a drop-in clone), auth via `x-api-key`. Uses the messages API with prompt caching. !NB - openRouter with opus or sonnet is still not an `anthropic` api format.  
 - **OpenAI-compatible**: any base URL implementing `/chat/completions` and `/models` with `Authorization: Bearer <key>`. That covers OpenAI itself, Azure OpenAI, OpenRouter, Groq, Together, Ollama, LM Studio, oMLX, vLLM, llama.cpp servers, and the long tail of "we promise to be cheaper" providers.
+- **Amazon Bedrock** uses the [Runtime Chat Completions API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) and a Bedrock API key. Runtime has no OpenAI `/models` endpoint. Enter the model ID manually.
 - **Cursor**: the official [Cloud Agents API](https://cursor.com/docs/cloud-agent/api/endpoints) at `https://api.cursor.com` with a `crsr_…` key. Cursor has no chat-completions endpoint, so each analysis creates a no-repo Cloud Agent, polls its run until it finishes, reads the final reply, and deletes the agent. Tradeoffs: 30-60s+ per call instead of a few seconds, usage is billed as Cloud Agent usage on your Cursor plan, `temperature` and `max output tokens` are ignored, token counts are estimated, and at most 5 screenshots go per prompt. Start with `Parallel requests = 1`. Calls still time out after 5 minutes. Test connection checks the key (`GET /v1/me`) and that the model id is in `GET /v1/models`; it does not start an agent. Leave Model empty to use your Cursor default model.
 
-> "Provider" here means the **API format**, not the brand on the payment check, e.g. if you're gambling tokens with OpenRouter - pick OpenAI-compatible. Cursor is a separate entry because it has no chat endpoint at all.
+### Amazon Bedrock setup
+
+1. In **Settings → LLM Configuration → Models → Add model**, choose **Amazon Bedrock** and enter a label.
+2. Set the region in `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`. Enter a Runtime Chat Completions model or inference profile ID available in that region, for example `openai.gpt-oss-20b-1:0` for text. Set **Multimodal** to disabled for text-only models. **Import models** and automatic context-window discovery are unavailable.
+3. Enter a [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) with permission to invoke the model. The server sends this key as a bearer token. It never uses the host's AWS profile or S3 credentials for this provider. Configure [authentication and a persistent AUTH_SECRET](./Configuration#authorization) before sharing the server.
+4. Save and click **Test**. Each test sends a billable `ping` with an output limit of one token. A successful response can contain no visible text. If the test passes, enable the model and set it as primary to analyze failures.
+
+This preset supports Runtime Chat Completions only. It does not call Converse or sign requests with SigV4. For a compatible gateway that implements model listing, continue using **OpenAI-compatible**.
 
 ## The model registry
 
@@ -147,7 +155,7 @@ For Anthropic, context windows are hardcoded. Every current Claude model is 200k
 ### Quirk 3: token counting
 
 - **Anthropic** uses the free `/messages/count_tokens` endpoint. Counts are exact.
-- **OpenAI-compatible** (and Cursor) estimates at 4 chars/token plus 1200 tokens per attached image. Expect ~10% drift. If you want exact, that's between you and your provider.
+- **OpenAI-compatible**, **Amazon Bedrock** and **Cursor** estimate at 4 chars/token plus 1200 tokens per attached image. Expect ~10% drift. If you want exact, that's between you and your provider.
 
 ### Quirk 4: the queue is single-threaded by default
 

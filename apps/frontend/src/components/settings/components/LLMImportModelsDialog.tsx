@@ -248,7 +248,7 @@ export function LLMImportModelsDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {PROVIDERS.map((p) => (
+                    {PROVIDERS.filter((p) => p.key !== 'bedrock').map((p) => (
                       <SelectItem key={p.key} value={p.key}>
                         {p.label}
                       </SelectItem>
