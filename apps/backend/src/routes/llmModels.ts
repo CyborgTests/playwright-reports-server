@@ -62,6 +62,10 @@ function switchesBedrock(from: string, to: string): boolean {
   return (from === 'bedrock') !== (to === 'bedrock');
 }
 
+function savedBedrockError(baseUrl: string, model: string, apiKeyCipher: string | null) {
+  return bedrockConfigError(baseUrl, model, decryptToken(apiKeyCipher) ?? null);
+}
+
 export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
   await fastify.register(async (fastify) => {
     fastify.addHook('preHandler', authorize(CAPABILITIES.view));
@@ -95,7 +99,7 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
         }
       }
       if (b.provider === 'bedrock') {
-        const error = bedrockConfigError(b.baseUrl, b.model, apiKeyCipher);
+        const error = savedBedrockError(b.baseUrl, b.model, apiKeyCipher);
         if (error) return reply.status(400).send({ error });
       }
       const row: LlmModelRow = {
@@ -157,6 +161,10 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
       async (request, reply) => {
         const src = llmModelsDb.get(request.params.id);
         if (!src) return reply.status(404).send({ error: 'model not found' });
+        if (src.provider === 'bedrock') {
+          const error = savedBedrockError(src.baseUrl, src.model, src.apiKeyCipher);
+          if (error) return reply.status(400).send({ error });
+        }
         const now = new Date().toISOString();
         const copy: LlmModelRow = {
           ...src,
@@ -198,7 +206,7 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
           apiKeyCipher = key ? encryptToken(key) : null;
         }
         if (provider === 'bedrock') {
-          const error = bedrockConfigError(
+          const error = savedBedrockError(
             b.baseUrl ?? existing.baseUrl,
             b.model ?? existing.model,
             apiKeyCipher

@@ -139,7 +139,10 @@ describe('Amazon Bedrock Runtime', () => {
 
   it('accepts a one-token length stop with no text on an explicit test', async () => {
     const calls = mockFetch({
-      [chat]: () => json({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }),
+      [chat]: () =>
+        json({
+          choices: [{ message: { role: 'assistant', content: null }, finish_reason: 'length' }],
+        }),
     });
     const res = await llmService.testConnection({ ...cfg, baseUrl: `${base}/` });
     assert.equal(res.success, true, res.error);
@@ -189,12 +192,49 @@ describe('Amazon Bedrock Runtime', () => {
     assert.deepEqual(calls, []);
   });
 
+  it('requires a real assistant message even for a one-token length stop', async () => {
+    for (const message of [[], {}, { role: 'user', content: 'echo' }, { role: 'assistant' }]) {
+      mockFetch({ [chat]: () => json({ choices: [{ message, finish_reason: 'length' }] }) });
+      assert.equal((await llmService.testConnection(cfg)).success, false);
+    }
+  });
+
+  it('never logs or exposes the contents of a failed Bedrock analysis', async (t) => {
+    const log = t.mock.method(console, 'error', () => undefined);
+    for (const status of [400, 401, 403, 429, 500, 200]) {
+      mockFetch({ [chat]: () => new Response('private-marker', { status }) });
+      await assert.rejects(createProvider(cfg).sendSegmentedMessage(prompt), (error: Error) => {
+        assert.doesNotMatch(error.message, /private-marker/);
+        return true;
+      });
+    }
+    for (const call of log.mock.calls) {
+      assert.doesNotMatch(call.arguments.join(' '), /private-marker/);
+    }
+  });
+
+  it('rejects incomplete, filtered, tool and echoed user messages as report answers', async () => {
+    for (const [role, reason] of [
+      ['assistant', 'length'],
+      ['assistant', 'content_filter'],
+      ['assistant', 'tool_calls'],
+      ['assistant', undefined],
+      ['user', 'stop'],
+    ]) {
+      mockFetch({
+        [chat]: () =>
+          json({ choices: [{ message: { role, content: 'partial' }, finish_reason: reason }] }),
+      });
+      await assert.rejects(createProvider(cfg).sendSegmentedMessage(prompt), /Bedrock/);
+    }
+  });
+
   it('preserves the profile ID, images, token limit, temperature and usage', async () => {
     const profile = 'us.openai.gpt-5.4';
     const calls = mockFetch({
       [chat]: () =>
         json({
-          choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }],
+          choices: [{ message: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23 },
         }),
     });
@@ -227,10 +267,13 @@ describe('Amazon Bedrock Runtime', () => {
 
   it('keeps inline reasoning out of reports, including when the answer is truncated', async () => {
     const provider = createProvider(cfg);
-    let content = '<reasoning>private</reasoning>answer';
-    mockFetch({ [chat]: () => json({ choices: [{ message: { content } }] }) });
-    assert.equal((await provider.sendSegmentedMessage(prompt)).content, 'answer');
-    content = '<reasoning>truncated';
+    let content = '<reasoning>one</reasoning>\n<reasoning>two</reasoning>answer <reasoning>';
+    mockFetch({
+      [chat]: () =>
+        json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
+    });
+    assert.equal((await provider.sendSegmentedMessage(prompt)).content, 'answer <reasoning>');
+    content = '<reasoning>one</reasoning><reasoning>truncated';
     await assert.rejects(provider.sendSegmentedMessage(prompt), /no answer/);
   });
 });

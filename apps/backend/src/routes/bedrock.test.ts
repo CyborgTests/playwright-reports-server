@@ -30,7 +30,9 @@ it('tests the saved Bedrock key and never transfers it to another provider', asy
     assert.equal(input, `${baseUrl}/chat/completions`);
     assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer test-key');
     assert.equal(JSON.parse(String(init.body)).model, model);
-    return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+    return Response.json({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    });
   });
   const created = await app.inject({ method: 'POST', url, payload });
   assert.equal(created.statusCode, 201);
@@ -38,6 +40,28 @@ it('tests the saved Bedrock key and never transfers it to another provider', asy
   const path = `${url}/${created.json().id}`;
   const update = (body: Record<string, string>) =>
     app.inject({ method: 'PATCH', url: path, payload: body });
+  for (const method of ['POST', 'PATCH'] as const) {
+    await t.test(`${method} rejects malformed keys before saving`, async () => {
+      for (const apiKey of ['invalid key', 'invalid\nkey', 'invalid-π']) {
+        const result =
+          method === 'POST'
+            ? await app.inject({ method, url, payload: { ...payload, apiKey } })
+            : await update({ apiKey });
+        assert.equal(result.statusCode, 400);
+        assert.deepEqual(result.json(), { error: 'Enter a valid Bedrock API key.' });
+      }
+    });
+  }
+  const masked = await update({ label: 'Renamed', apiKey: created.json().apiKey });
+  assert.equal(masked.statusCode, 200);
+  assert.equal(masked.json().apiKey, '********');
+  const inherited = await app.inject({
+    method: 'POST',
+    url,
+    payload: { ...payload, apiKey: '********', sourceModelId: created.json().id },
+  });
+  assert.equal(inherited.statusCode, 201);
+  assert.equal(inherited.json().apiKey, '********');
   assert.equal((await update({ baseUrl: 'https://example.org/v1' })).statusCode, 400);
   assert.equal(send.mock.callCount(), 0);
   const tested = await app.inject({ method: 'POST', url: `${path}/test-connection` });

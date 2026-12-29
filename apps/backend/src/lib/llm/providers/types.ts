@@ -92,7 +92,7 @@ export interface OpenAIResponse {
     index: number;
     message: {
       role: string;
-      content: string;
+      content: string | null;
       reasoning_content?: string;
     };
     finish_reason: string;

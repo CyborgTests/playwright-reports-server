@@ -48,27 +48,43 @@ export class BedrockProvider extends OpenAIProvider {
     return { ...body, max_completion_tokens: max_tokens };
   }
 
+  protected override async readErrorBody(response: Response): Promise<string> {
+    // Never pass a reflected provider error to logs, jobs or the test dialog.
+    await response.body?.cancel().catch(() => undefined);
+    const status = response.status;
+    if (status === 401) return 'Bedrock rejected the API key (401). Check the key and region.';
+    if (status === 403) return 'Bedrock denied access (403). Check key and model permissions.';
+    if (status === 400 || status === 404) {
+      return `Check the model ID and Chat Completions support in this region (${status}).`;
+    }
+    return `Bedrock Chat Completions failed (HTTP ${status}).`;
+  }
+
+  protected override async readResponse(response: Response): Promise<OpenAIResponse> {
+    const data = await super.readResponse(response).catch(() => null);
+    const message = data?.choices?.[0]?.message;
+    if (
+      !data ||
+      !Array.isArray(data.choices) ||
+      message?.role !== 'assistant' ||
+      (message.content !== null && typeof message.content !== 'string')
+    ) {
+      throw new LLMProviderError(
+        'Bedrock returned an invalid Chat Completions response.',
+        'invalid_response'
+      );
+    }
+    return data;
+  }
+
   override async checkConnection(): Promise<string | null> {
     return this.withTimeout(async (signal) => {
       const response = await this.sendRequest(
         { model: this.config.model, messages: [{ role: 'user', content: 'ping' }], maxTokens: 1 },
         signal
       );
-      if (!response.ok) {
-        await response.body?.cancel();
-        const status = response.status;
-        if (status === 401) return 'Bedrock rejected the API key (401). Check the key and region.';
-        if (status === 403) return 'Bedrock denied access (403). Check key and model permissions.';
-        if (status === 400 || status === 404) {
-          return `Check the model ID and Chat Completions support in this region (${status}).`;
-        }
-        return `Bedrock Chat Completions failed (HTTP ${status}).`;
-      }
-      const data = (await response.json().catch(() => null)) as OpenAIResponse | null;
-      const choice = data?.choices?.[0];
-      if (!choice?.message || typeof choice.message !== 'object') {
-        return 'Bedrock returned an invalid Chat Completions response.';
-      }
+      if (!response.ok) return this.readErrorBody(response);
+      const choice = (await this.readResponse(response)).choices[0];
       // Reasoning can consume the entire one-token budget before any visible text.
       if (choice.finish_reason === 'length') return null;
       this.readContent(choice);
@@ -77,12 +93,21 @@ export class BedrockProvider extends OpenAIProvider {
   }
 
   protected override readContent(choice?: OpenAIResponse['choices'][number]): string {
-    const text = choice?.message?.content;
-    if (typeof text === 'string') {
-      // Runtime GPT-OSS can prefix the answer with an inline reasoning block.
-      const answer = text.replace(/^\s*<reasoning>[\s\S]*?(?:<\/reasoning>|$)/, '').trim();
-      if (answer) return answer;
+    if (choice?.finish_reason !== 'stop') {
+      throw new LLMProviderError(
+        choice?.finish_reason === 'length'
+          ? 'Bedrock truncated the answer. Increase the output token limit.'
+          : 'Bedrock did not finish the answer.',
+        'invalid_response'
+      );
     }
+    // GPT-OSS can return multiple leading reasoning blocks in the text channel.
+    let answer = choice.message.content?.trim() ?? '';
+    while (answer.startsWith('<reasoning>')) {
+      const end = answer.indexOf('</reasoning>');
+      answer = end < 0 ? '' : answer.slice(end + '</reasoning>'.length).trimStart();
+    }
+    if (answer) return answer;
     throw new LLMProviderError(
       'Bedrock returned no answer. Check the output token limit.',
       'invalid_response'

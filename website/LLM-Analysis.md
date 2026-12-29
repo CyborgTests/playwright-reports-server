@@ -19,8 +19,10 @@ Choose a provider to match the server's API and how it verifies access.
 
 1. In **Settings → LLM Configuration → Models → Add model**, choose **Amazon Bedrock** and enter a label.
 2. Set the region in `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`. Enter a Runtime Chat Completions model or inference profile ID available in that region, for example `openai.gpt-oss-20b-1:0` for text. Set **Multimodal** to disabled for text-only models. **Import models** and automatic context-window discovery are unavailable.
-3. Enter a [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) with permission to invoke the model. The server sends this key as a bearer token. It never uses the host's AWS profile or S3 credentials for this provider. Configure [authentication and a persistent AUTH_SECRET](./Configuration#authorization) before sharing the server.
+3. Enter a [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) with permission to invoke the model. Paste only the key, without the `Bearer` prefix or any embedded whitespace. The server sends it as a bearer token. It never uses the host's AWS profile or S3 credentials for this provider. Configure [authentication and a persistent AUTH_SECRET](./Configuration#authorization) before sharing the server.
 4. Save and click **Test**. Each test sends a billable `ping` with an output limit of one token. A successful response can contain no visible text. If the test passes, enable the model and set it as primary to analyze failures.
+
+Analysis requires a complete assistant answer. If the model reaches the output limit, increase **Max tokens** and retry. The server leaves truncated or filtered text out of reports.
 
 This preset supports Runtime Chat Completions only. It does not call Converse or sign requests with SigV4. For a compatible gateway that implements model listing, continue using **OpenAI-compatible**.
 

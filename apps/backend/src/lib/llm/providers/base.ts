@@ -123,6 +123,10 @@ export abstract class LLMProvider extends BaseProvider {
     return bestModel;
   }
 
+  protected readErrorBody(response: Response): Promise<string> {
+    return response.text();
+  }
+
   private async executeRequest(request: LLMRequest): Promise<LLMResponse> {
     return this.retryRequest(async () => {
       const response = await this.withTimeout((signal) => this.sendRequest(request, signal));
@@ -130,7 +134,7 @@ export abstract class LLMProvider extends BaseProvider {
       if (!response.ok) {
         let errorBody = '';
         try {
-          errorBody = await response.text();
+          errorBody = await this.readErrorBody(response);
         } catch {
           // ignore
         }

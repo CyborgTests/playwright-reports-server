@@ -99,8 +99,12 @@ export class OpenAIProvider extends LLMProvider {
     return choice?.message?.content || choice?.message?.reasoning_content || '';
   }
 
+  protected readResponse(response: Response): Promise<OpenAIResponse> {
+    return response.json() as Promise<OpenAIResponse>;
+  }
+
   protected async parseResponse(response: Response): Promise<LLMResponse> {
-    const data = (await response.json()) as OpenAIResponse;
+    const data = await this.readResponse(response);
     return {
       content: this.readContent(data.choices?.[0]),
       usage: {
