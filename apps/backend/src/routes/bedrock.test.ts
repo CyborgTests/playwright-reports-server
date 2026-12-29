@@ -62,6 +62,37 @@ it('tests the saved Bedrock key and never transfers it to another provider', asy
   });
   assert.equal(inherited.statusCode, 201);
   assert.equal(inherited.json().apiKey, '********');
+  await t.test('an old probe cannot verify a replacement Bedrock key', async () => {
+    const copy = `${url}/${inherited.json().id}`;
+    let release!: (value: Response) => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    send.mock.mockImplementationOnce(async () => {
+      started();
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    });
+    const pending = app.inject({ method: 'POST', url: `${copy}/test-connection` }).then((r) => r);
+    await waiting;
+    const edited = await app.inject({
+      method: 'PATCH',
+      url: copy,
+      payload: { apiKey: 'replacement' },
+    });
+    assert.equal(edited.statusCode, 200);
+    release(
+      Response.json({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      })
+    );
+    assert.equal((await pending).statusCode, 409);
+    const enabled = await app.inject({ method: 'PATCH', url: copy, payload: { enabled: true } });
+    assert.equal(enabled.statusCode, 400);
+  });
+  send.mock.resetCalls();
   assert.equal((await update({ baseUrl: 'https://example.org/v1' })).statusCode, 400);
   assert.equal(send.mock.callCount(), 0);
   const tested = await app.inject({ method: 'POST', url: `${path}/test-connection` });

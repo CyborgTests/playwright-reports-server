@@ -335,6 +335,18 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
           model: model.model,
         });
 
+        // Never apply a delayed probe to a replacement key, model or provider.
+        const current = llmModelsDb.get(request.params.id);
+        if (
+          !current ||
+          current.provider !== model.provider ||
+          current.baseUrl !== model.baseUrl ||
+          current.model !== model.model ||
+          current.apiKeyCipher !== model.apiKeyCipher
+        ) {
+          return reply.status(409).send({ error: 'Model configuration changed. Test again.' });
+        }
+
         if (result.success) {
           llmModelsDb.setLastTested(request.params.id, new Date().toISOString());
           resetCircuit(request.params.id);
