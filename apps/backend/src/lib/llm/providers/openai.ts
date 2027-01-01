@@ -95,15 +95,18 @@ export class OpenAIProvider extends LLMProvider {
     return body;
   }
 
-  protected async parseResponse(response: Response): Promise<LLMResponse> {
-    const data = (await response.json()) as OpenAIResponse;
-    const message = data.choices?.[0]?.message;
-    const rawContent = message?.content || '';
-    const rawReasoning = message?.reasoning_content || '';
-    const content = rawContent || rawReasoning;
+  protected readContent(choice?: OpenAIResponse['choices'][number]): string {
+    return choice?.message?.content || choice?.message?.reasoning_content || '';
+  }
 
+  protected readResponse(response: Response): Promise<OpenAIResponse> {
+    return response.json() as Promise<OpenAIResponse>;
+  }
+
+  protected async parseResponse(response: Response): Promise<LLMResponse> {
+    const data = await this.readResponse(response);
     return {
-      content,
+      content: this.readContent(data.choices?.[0]),
       usage: {
         inputTokens: data.usage?.prompt_tokens || 0,
         outputTokens: data.usage?.completion_tokens || 0,

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { decryptToken, encryptToken } from '../lib/githubSync/encryption.js';
 import { deleteCircuit, resetCircuit } from '../lib/llm/circuitBreaker.js';
 import { llmService } from '../lib/llm/index.js';
+import { bedrockConfigError } from '../lib/llm/providers/bedrock.js';
 import { llmAnalysisQueue } from '../lib/llm/queue/index.js';
 import { applyPrimaryModel, toLlmModel } from '../lib/llm/registry.js';
 import { type LlmModelRow, llmGroupsDb, llmModelsDb } from '../lib/service/db/index.js';
@@ -57,6 +58,14 @@ function groupExists(id: string | null | undefined): boolean {
   return !id || !!llmGroupsDb.get(id);
 }
 
+function switchesBedrock(from: string, to: string): boolean {
+  return (from === 'bedrock') !== (to === 'bedrock');
+}
+
+function savedBedrockError(baseUrl: string, model: string, apiKeyCipher: string | null) {
+  return bedrockConfigError(baseUrl, model, decryptToken(apiKeyCipher) ?? null);
+}
+
 export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
   await fastify.register(async (fastify) => {
     fastify.addHook('preHandler', authorize(CAPABILITIES.view));
@@ -82,10 +91,16 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
       const now = new Date().toISOString();
       let apiKeyCipher: string | null = null;
       if (b.apiKey && !MASK_RE.test(b.apiKey)) {
-        apiKeyCipher = encryptToken(b.apiKey);
+        apiKeyCipher = encryptToken(b.provider === 'bedrock' ? b.apiKey.trim() : b.apiKey);
       } else if (b.sourceModelId) {
         const sourceRow = llmModelsDb.get(b.sourceModelId);
-        if (sourceRow && sourceRow.baseUrl === b.baseUrl) apiKeyCipher = sourceRow.apiKeyCipher;
+        if (sourceRow?.baseUrl === b.baseUrl && !switchesBedrock(sourceRow.provider, b.provider)) {
+          apiKeyCipher = sourceRow.apiKeyCipher;
+        }
+      }
+      if (b.provider === 'bedrock') {
+        const error = savedBedrockError(b.baseUrl, b.model, apiKeyCipher);
+        if (error) return reply.status(400).send({ error });
       }
       const row: LlmModelRow = {
         id: randomUUID(),
@@ -146,6 +161,10 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
       async (request, reply) => {
         const src = llmModelsDb.get(request.params.id);
         if (!src) return reply.status(404).send({ error: 'model not found' });
+        if (src.provider === 'bedrock') {
+          const error = savedBedrockError(src.baseUrl, src.model, src.apiKeyCipher);
+          if (error) return reply.status(400).send({ error });
+        }
         const now = new Date().toISOString();
         const copy: LlmModelRow = {
           ...src,
@@ -179,12 +198,24 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
           return reply.status(400).send({ error: 'concurrency group not found' });
         }
 
-        let apiKeyCipher = existing.apiKeyCipher;
+        const provider = b.provider ?? existing.provider;
+        const switchingBedrock = switchesBedrock(existing.provider, provider);
+        let apiKeyCipher = switchingBedrock ? null : existing.apiKeyCipher;
         if (b.apiKey !== undefined && !MASK_RE.test(b.apiKey)) {
-          apiKeyCipher = b.apiKey ? encryptToken(b.apiKey) : null;
+          const key = provider === 'bedrock' ? b.apiKey.trim() : b.apiKey;
+          apiKeyCipher = key ? encryptToken(key) : null;
+        }
+        if (provider === 'bedrock') {
+          const error = savedBedrockError(
+            b.baseUrl ?? existing.baseUrl,
+            b.model ?? existing.model,
+            apiKeyCipher
+          );
+          if (error) return reply.status(400).send({ error });
         }
 
         const connectionChanged =
+          switchingBedrock ||
           b.baseUrl !== undefined ||
           b.model !== undefined ||
           apiKeyCipher !== existing.apiKeyCipher;
@@ -199,7 +230,7 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
 
         const next: Omit<LlmModelRow, 'id' | 'createdAt' | 'updatedAt'> = {
           label: b.label ?? existing.label,
-          provider: b.provider ?? existing.provider,
+          provider,
           baseUrl: b.baseUrl ?? existing.baseUrl,
           apiKeyCipher,
           model: b.model ?? existing.model,
@@ -303,6 +334,18 @@ export async function registerLlmModelsRoutes(fastify: FastifyInstance) {
           apiKey: decryptToken(model.apiKeyCipher) ?? '',
           model: model.model,
         });
+
+        // Never apply a delayed probe to a replacement key, model or provider.
+        const current = llmModelsDb.get(request.params.id);
+        if (
+          !current ||
+          current.provider !== model.provider ||
+          current.baseUrl !== model.baseUrl ||
+          current.model !== model.model ||
+          current.apiKeyCipher !== model.apiKeyCipher
+        ) {
+          return reply.status(409).send({ error: 'Model configuration changed. Test again.' });
+        }
 
         if (result.success) {
           llmModelsDb.setLastTested(request.params.id, new Date().toISOString());

@@ -26,6 +26,14 @@ export const PROVIDERS: ProviderOption[] = [
     keyPlaceholder: 'sk-ant-...',
   },
   {
+    key: 'bedrock',
+    label: 'Amazon Bedrock',
+    defaultBaseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+    baseUrlPlaceholder: 'https://bedrock-runtime.<region>.amazonaws.com/openai/v1',
+    keyPlaceholder: 'Bedrock API key',
+    hint: 'Set your AWS region in the URL and enter a Chat Completions model ID. Test sends a billable request with a one-token output limit.',
+  },
+  {
     key: 'cursor',
     label: 'Cursor',
     defaultBaseUrl: 'https://api.cursor.com',
@@ -39,12 +47,13 @@ export function providerOption(key: LLMProviderType): ProviderOption {
   return PROVIDERS.find((p) => p.key === key) ?? PROVIDERS[0];
 }
 
-/** Base URL after switching provider: replace it only if empty or still the old default. */
+/** Keep custom URLs except when switching to or from the regional Bedrock endpoint. */
 export function baseUrlForProvider(
   current: string,
   from: LLMProviderType,
   to: LLMProviderType
 ): string {
+  if (from === 'bedrock' || to === 'bedrock') return providerOption(to).defaultBaseUrl;
   const untouched = current.trim() === '' || current === providerOption(from).defaultBaseUrl;
   return untouched ? providerOption(to).defaultBaseUrl : current;
 }
