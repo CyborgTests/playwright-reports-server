@@ -287,6 +287,7 @@ test('OpenAPI documents every registered API method and path', async () => {
     );
     assert.equal(paths['/api/auth/signin'].post.security, undefined);
     assert.equal(paths['/api/config'].get.security, undefined);
+    assert.deepEqual(paths['/api/info'].get.security, [{ sessionCookie: [] }, { bearerAuth: [] }]);
     assert.deepEqual(paths['/api/config'].patch.security, [
       { sessionCookie: [] },
       { bearerAuth: [] },

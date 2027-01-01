@@ -28,7 +28,6 @@ const API_TAGS: Record<string, string> = {
 const PUBLIC_API_ROUTES = [
   /^\/api\/auth\/(?:signin|setup|register|change-password|reset|signout|session|providers)(?:\/|$)/,
   /^\/api\/auth\/oauth\/[^/]+\/(?:start|callback)$/,
-  /^\/api\/info$/,
   /^\/api\/ping$/,
   /^\/api\/health$/,
   /^\/api\/static\//,
