@@ -1,6 +1,19 @@
 import { STATUS_CODES } from 'node:http';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 
+/** Schema of the body `sendApiError` sends. */
+export const apiErrorSchema = {
+  type: 'object',
+  properties: {
+    success: { const: false },
+    statusCode: { type: 'integer' },
+    code: { type: 'string' },
+    error: { type: 'string' },
+    message: { type: 'string' },
+  },
+  required: ['success', 'error'],
+} as const;
+
 /**
  * Fastify's default error body has no `success` field, so on routes whose error
  * schema requires it a plain 400 failed to serialize and became a 500. This body

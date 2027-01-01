@@ -381,7 +381,6 @@ export async function registerAnalyticsRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/api/analytics/run-health',
     {
-      attachValidation: true,
       preHandler: authorize(CAPABILITIES.view),
       schema: {
         tags: ['Analytics'],
@@ -415,6 +414,7 @@ export async function registerAnalyticsRoutes(fastify: FastifyInstance) {
               },
             },
           },
+          400: analyticsErrorSchema,
           401: analyticsAuthErrorSchema,
           403: analyticsAuthErrorSchema,
           500: analyticsErrorSchema,

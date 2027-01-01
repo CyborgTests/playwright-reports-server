@@ -4,9 +4,11 @@
  * the dashboard routes, and so adding/removing CLI surface is a single-file
  * change.
  */
+
 import { CAPABILITIES } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { apiErrorSchema } from '../lib/apiError.js';
 import { parseFailureDetails } from '../lib/failure-clustering/extractors/failure-details.js';
 import { FAILED_OUTCOMES } from '../lib/failure-clustering/types.js';
 import { buildTestAnalysisRequest } from '../lib/llm/queue/index.js';
@@ -71,12 +73,6 @@ function normalizeOpenApiSchema(value: unknown): unknown {
   return output;
 }
 const emptyRequestSchema = { type: 'object', additionalProperties: true } as const;
-const errorSchema = {
-  type: 'object',
-  properties: { success: { const: false }, error: { type: 'string' } },
-  required: ['success', 'error'],
-  additionalProperties: false,
-} as const;
 const responseObject = (properties: Record<string, object>, required: string[]) => ({
   type: 'object',
   properties,
@@ -85,11 +81,6 @@ const responseObject = (properties: Record<string, object>, required: string[]) 
 });
 const badRequestSchema = {
   anyOf: [
-    responseObject(
-      { statusCode: { const: 400 }, error: { type: 'string' }, message: { type: 'string' } },
-      ['statusCode', 'error', 'message']
-    ),
-    errorSchema,
     {
       type: 'object',
       properties: {
@@ -106,6 +97,7 @@ const badRequestSchema = {
       required: ['success', 'error', 'issues'],
       additionalProperties: false,
     },
+    apiErrorSchema,
   ],
 };
 const params = (shape: Record<string, z.ZodType>) => toInputJsonSchema(z.object(shape));
@@ -540,7 +532,7 @@ const clusterBriefResponse = envelope({
   required: ['cluster', 'members', 'membersTruncated', 'regressionContext'],
   additionalProperties: false,
 });
-const perFileStepSchema = {
+export const perFileStepSchema = {
   type: 'object',
   properties: {
     title: { type: 'string' },
@@ -1256,8 +1248,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/test/:testId/brief',
       routeSchema(params({ testId: z.string() }), query({ project: z.string().optional() }), {
         200: testBriefResponse,
-        404: errorSchema,
-        500: errorSchema,
+        404: apiErrorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { testId } = request.params as { testId: string };
@@ -1282,8 +1274,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/test/:testId/analysis',
       routeSchema(params({ testId: z.string() }), query({ project: z.string().optional() }), {
         200: testAnalysisResponse,
-        404: errorSchema,
-        500: errorSchema,
+        404: apiErrorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { testId } = request.params as { testId: string };
@@ -1312,8 +1304,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
         {
           200: failureContextResponse,
           400: badRequestSchema,
-          404: errorSchema,
-          500: errorSchema,
+          404: apiErrorSchema,
+          500: apiErrorSchema,
         }
       ),
       async (request: FastifyRequest, reply: FastifyReply) => {
@@ -1397,7 +1389,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
           reportId: z.string().optional(),
           taskId: z.string().optional(),
         }),
-        { 200: analysisPromptResponse, 400: badRequestSchema, 404: errorSchema }
+        { 200: analysisPromptResponse, 400: badRequestSchema, 404: apiErrorSchema }
       ),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { testId } = request.params as { testId: string };
@@ -1453,7 +1445,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
           project: z.string().optional(),
           limit: z.string().optional(),
         }),
-        { 200: testHistoryResponse, 404: errorSchema, 500: errorSchema }
+        { 200: testHistoryResponse, 404: apiErrorSchema, 500: apiErrorSchema }
       ),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { testId } = request.params as { testId: string };
@@ -1489,8 +1481,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/report/:id/brief',
       routeSchema(params({ id: z.string() }), query({ mode: z.string().optional() }), {
         200: reportBriefResponse,
-        404: errorSchema,
-        500: errorSchema,
+        404: apiErrorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { id } = request.params as { id: string };
@@ -1512,8 +1504,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/cluster/:id/brief',
       routeSchema(params({ id: z.string() }), query({ project: z.string().optional() }), {
         200: clusterBriefResponse,
-        404: errorSchema,
-        500: errorSchema,
+        404: apiErrorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { id } = request.params as { id: string };
@@ -1534,8 +1526,8 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/report/:id/summary',
       routeSchema(params({ id: z.string() }), emptyRequestSchema, {
         200: reportSummaryResponse,
-        404: errorSchema,
-        500: errorSchema,
+        404: apiErrorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { id } = request.params as { id: string };
@@ -1557,7 +1549,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/project/:project/summary',
       routeSchema(params({ project: z.string() }), emptyRequestSchema, {
         200: projectSummaryResponse,
-        500: errorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { project } = request.params as { project: string };
@@ -1577,7 +1569,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       routeSchema(
         emptyRequestSchema,
         query({ displayNumber: z.string().optional(), project: z.string().optional() }),
-        { 200: reportResolveResponse, 400: badRequestSchema, 500: errorSchema }
+        { 200: reportResolveResponse, 400: badRequestSchema, 500: apiErrorSchema }
       ),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { displayNumber, project } = request.query as {
@@ -1740,7 +1732,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
       '/api/cli/categories',
       routeSchema(emptyRequestSchema, query({ project: z.string().optional() }), {
         200: categoriesResponse,
-        500: errorSchema,
+        500: apiErrorSchema,
       }),
       async (request: FastifyRequest, reply: FastifyReply) => {
         const { project } = request.query as { project?: string };
@@ -1762,7 +1754,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
         ...routeSchema(params({ testId: z.string() }), emptyRequestSchema, {
           200: analysisSubmitResponse,
           400: badRequestSchema,
-          404: errorSchema,
+          404: apiErrorSchema,
           409: conflictResponse(
             { existingModel: nullableString, existingUpdatedAt: { type: 'string' } },
             ['existingModel', 'existingUpdatedAt']
@@ -1774,7 +1766,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
           response: {
             200: analysisSubmitResponse,
             400: badRequestSchema,
-            404: errorSchema,
+            404: apiErrorSchema,
             409: conflictResponse(
               { existingModel: nullableString, existingUpdatedAt: { type: 'string' } },
               ['existingModel', 'existingUpdatedAt']
@@ -1848,7 +1840,7 @@ export async function registerCliRoutes(fastify: FastifyInstance): Promise<void>
           response: {
             200: reportSummarySubmitResponse,
             400: badRequestSchema,
-            404: errorSchema,
+            404: apiErrorSchema,
             409: conflictResponse(
               { existingModel: nullableString, existingUpdatedAt: { type: 'string' } },
               ['existingModel', 'existingUpdatedAt']

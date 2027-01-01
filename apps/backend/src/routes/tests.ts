@@ -585,7 +585,6 @@ export async function registerTestsRoutes(fastify: FastifyInstance) {
     fastify.get(
       '/api/test/:testId/runs',
       {
-        attachValidation: true,
         schema: {
           tags: ['Tests'],
           summary: 'Get a page of test runs',
@@ -619,6 +618,7 @@ export async function registerTestsRoutes(fastify: FastifyInstance) {
                 },
               },
             },
+            400: testErrorResponseSchema,
             401: authErrorResponseSchema,
             403: authErrorResponseSchema,
             404: testErrorResponseSchema,

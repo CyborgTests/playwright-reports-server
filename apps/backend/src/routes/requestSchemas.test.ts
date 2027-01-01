@@ -94,4 +94,29 @@ describe('request schemas', () => {
     assert.equal(response.json().data[0].id, task.id);
     assert.equal(response.json().data[0].childCount, 0);
   });
+
+  const invalidRequests = [
+    ['GET', '/api/analytics/run-health?limit=501', undefined],
+    ['GET', '/api/test/some-test/runs?limit=0', undefined],
+    ['POST', '/api/cli/project/p/summary', { summary: 1 }],
+  ] as const;
+
+  for (const [method, url, payload] of invalidRequests) {
+    it(`${method} ${url} answers 400 to invalid input`, async () => {
+      const response = await fastify.inject({ method, url, ...(payload && { payload }) });
+      assert.equal(response.statusCode, 400, response.body);
+      assert.equal(response.json().success, false);
+    });
+  }
+
+  it('keeps field-level issues on invalid quality dashboards', async () => {
+    const response = await fastify.inject({
+      method: 'POST',
+      url: '/api/quality/dashboards',
+      payload: {},
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().error, 'Invalid input');
+    assert.ok(response.json().issues.length > 0);
+  });
 });

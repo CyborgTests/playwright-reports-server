@@ -6,8 +6,10 @@ import fastifySwaggerUi from '@fastify/swagger-ui';
 import addFormats from 'ajv-formats';
 import Fastify from 'fastify';
 import { SESSION_COOKIE } from './lib/auth/resolve.js';
-import { documentApiRoute } from './lib/openapi.js';
+import { documentApiRoute, openApiComponents } from './lib/openapi.js';
+import { perFileStepSchema } from './routes/cli.js';
 import { registerAllApiRoutes } from './routes/index.js';
+import { qualityNodeSnapshotSchema } from './routes/quality.js';
 import { formatTestsQueryValidationError, registerTestsRoutes } from './routes/tests.js';
 import { APP_VERSION } from './version.js';
 
@@ -47,6 +49,10 @@ async function registerOpenApiPlugins(fastify: ReturnType<typeof Fastify>) {
     openapi: {
       info: { title: 'Playwright Reports Server API', version: APP_VERSION },
       components: {
+        schemas: openApiComponents({
+          PerFileStep: perFileStepSchema,
+          QualityNodeSnapshot: qualityNodeSnapshotSchema,
+        }),
         securitySchemes: {
           sessionCookie: { type: 'apiKey', in: 'cookie', name: SESSION_COOKIE },
           bearerAuth: { type: 'http', scheme: 'bearer' },
@@ -291,6 +297,13 @@ test('OpenAPI documents every registered API method and path', async () => {
       )
     );
     assert.deepEqual(paths['/api/keys'].get.security, [{ sessionCookie: [] }, { bearerAuth: [] }]);
+    assert.deepEqual(paths['/api/config/cleanup-estimates'].get.parameters ?? [], []);
+    const { schemas } = response.json().components;
+    for (const [, name] of response.body.matchAll(/"#\/components\/schemas\/([^"]+)"/g)) {
+      assert.ok(schemas[name], `referenced schema ${name} is defined`);
+    }
+    // OpenAPI 3.0 only allows boolean exclusive bounds.
+    assert.doesNotMatch(response.body, /"exclusiveM(?:in|ax)imum":-?\d/);
   } finally {
     await fastify.close();
   }

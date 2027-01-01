@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, FastifySchema } fro
 import mime from 'mime';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { apiErrorSchema } from '../lib/apiError.js';
 import { can } from '../lib/auth/access.js';
 import { resolveApiKey } from '../lib/auth/apiKeys.js';
 import { resolveIdentity } from '../lib/auth/resolve.js';
@@ -64,26 +65,11 @@ function normalizeOpenApiSchema(value: unknown): unknown {
 const emptyRequestSchema = { type: 'object', additionalProperties: true } as const;
 const serveErrorSchema = {
   anyOf: [
-    {
-      type: 'object',
-      properties: { success: { const: false }, error: { type: 'string' } },
-      required: ['success', 'error'],
-      additionalProperties: false,
-    },
+    apiErrorSchema,
     {
       type: 'object',
       properties: { error: { type: 'string' } },
       required: ['error'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        statusCode: { const: 400 },
-        error: { type: 'string' },
-        message: { type: 'string' },
-      },
-      required: ['statusCode', 'error', 'message'],
       additionalProperties: false,
     },
     { type: 'string' },

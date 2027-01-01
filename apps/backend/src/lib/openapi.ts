@@ -56,6 +56,37 @@ function operationSummary(method: string, url: string): string {
   return `${verb} ${action}`.trim();
 }
 
+/**
+ * Recursive schemas live in each route's `definitions`, which OpenAPI lacks: the
+ * plugin points their refs at `components.schemas` but does not add them there.
+ */
+export function openApiComponents(definitions: Record<string, object>) {
+  return JSON.parse(
+    JSON.stringify(definitions).replaceAll('#/definitions/', '#/components/schemas/')
+  );
+}
+
+/**
+ * Routes declare exclusive bounds as numbers, which is what Ajv validates with.
+ * OpenAPI 3.0 spells them as a boolean next to `minimum` / `maximum`.
+ */
+function toOpenApi30Bounds(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toOpenApi30Bounds);
+  if (!value || typeof value !== 'object') return value;
+  const result = Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [key, toOpenApi30Bounds(child)])
+  );
+  if (typeof result.exclusiveMinimum === 'number') {
+    result.minimum = result.exclusiveMinimum;
+    result.exclusiveMinimum = true;
+  }
+  if (typeof result.exclusiveMaximum === 'number') {
+    result.maximum = result.exclusiveMaximum;
+    result.exclusiveMaximum = true;
+  }
+  return result;
+}
+
 export function documentApiRoute({
   schema,
   url,
@@ -86,6 +117,8 @@ export function documentApiRoute({
         ),
       }
     : undefined;
+  // Without `properties`, the plugin documents the schema's own keywords as parameters.
+  const withProperties = (part: unknown) => ({ properties: {}, ...(part as object) });
   const isPublicRoute =
     (url === '/api/config' && method === 'GET') ||
     PUBLIC_API_ROUTES.some((pattern) => pattern.test(url));
@@ -99,9 +132,10 @@ export function documentApiRoute({
     ...schema,
     tags: schema.tags?.length ? schema.tags : [API_TAGS[url.split('/')[2]] ?? 'API'],
     summary: schema.summary ?? operationSummary(method, url),
-    ...(documentedParams ? { params: documentedParams } : {}),
+    ...(schema.params ? { params: withProperties(documentedParams ?? schema.params) } : {}),
+    ...(schema.querystring ? { querystring: withProperties(schema.querystring) } : {}),
     ...(!isPublicRoute && !schema.security ? { security: API_SECURITY } : {}),
   };
 
-  return { schema: documentedSchema, url: documentedUrl };
+  return { schema: toOpenApi30Bounds(documentedSchema) as FastifySchema, url: documentedUrl };
 }

@@ -2,6 +2,7 @@ import type { LlmDefaultPrompts, LlmUsageByModel, LlmUsageStats } from '@playwri
 import { CAPABILITIES, MIN_ESTIMATE_SAMPLES } from '@playwright-reports/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { apiErrorSchema } from '../lib/apiError.js';
 import {
   PROJECT_SUMMARY_SYSTEM_PROMPT,
   PROJECT_SUMMARY_TASK_INSTRUCTIONS,
@@ -68,12 +69,6 @@ const successOnlySchema = {
   type: 'object',
   properties: { success: { const: true } },
   required: ['success'],
-  additionalProperties: false,
-} as const;
-const errorSchema = {
-  type: 'object',
-  properties: { success: { const: false }, error: { type: 'string' } },
-  required: ['success', 'error'],
   additionalProperties: false,
 } as const;
 const idParamsSchema = toInputJsonSchema(z.object({ id: z.string() }));
@@ -367,7 +362,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
             },
             ['success', 'data', 'total']
           ),
-          500: errorSchema,
+          500: apiErrorSchema,
         },
       },
     },
@@ -417,7 +412,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: emptyRequestSchema,
         querystring: daysQuerySchema,
-        response: { 200: usageStatsResponse, 500: errorSchema },
+        response: { 200: usageStatsResponse, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -464,7 +459,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: emptyRequestSchema,
         querystring: daysQuerySchema,
-        response: { 200: usageByModelResponse, 500: errorSchema },
+        response: { 200: usageByModelResponse, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -505,7 +500,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
           200: responseObject({ success: { const: true }, llmUsageResetAt: { type: 'string' } }, [
             'success',
           ]),
-          500: errorSchema,
+          500: apiErrorSchema,
         },
       },
     },
@@ -532,7 +527,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
             { success: { const: true }, models: { type: 'array', items: { type: 'string' } } },
             ['success', 'models']
           ),
-          500: errorSchema,
+          500: apiErrorSchema,
         },
       },
     },
@@ -557,7 +552,10 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
-        response: { 200: dataResponse({ type: 'array', items: taskRowSchema }), 500: errorSchema },
+        response: {
+          200: dataResponse({ type: 'array', items: taskRowSchema }),
+          500: apiErrorSchema,
+        },
       },
     },
     async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
@@ -578,7 +576,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
-        response: { 200: dataResponse(estimateMapsSchema), 500: errorSchema },
+        response: { 200: dataResponse(estimateMapsSchema), 500: apiErrorSchema },
       },
     },
     async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -599,7 +597,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
-        response: { 200: taskStatsResponse, 500: errorSchema },
+        response: { 200: taskStatsResponse, 500: apiErrorSchema },
       },
     },
     async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -626,7 +624,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
         body: toInputJsonSchema(z.object({ ids: z.array(z.string()) })),
-        response: { 200: successOnlySchema, 500: errorSchema },
+        response: { 200: successOnlySchema, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -659,7 +657,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
-        response: { 200: successOnlySchema, 500: errorSchema },
+        response: { 200: successOnlySchema, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -684,7 +682,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
-        response: { 200: successOnlySchema, 500: errorSchema },
+        response: { 200: successOnlySchema, 500: apiErrorSchema },
       },
     },
     async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -708,7 +706,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
-        response: { 200: successOnlySchema, 500: errorSchema },
+        response: { 200: successOnlySchema, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -734,7 +732,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
-        response: { 200: successOnlySchema, 500: errorSchema },
+        response: { 200: successOnlySchema, 500: apiErrorSchema },
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -768,8 +766,8 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
             },
             ['success', 'queued', 'remaining']
           ),
-          403: errorSchema,
-          500: errorSchema,
+          403: apiErrorSchema,
+          500: apiErrorSchema,
         },
       },
     },
@@ -811,7 +809,7 @@ export async function registerLlmRoutes(fastify: FastifyInstance) {
               },
             },
           },
-          404: errorSchema,
+          404: apiErrorSchema,
         },
       },
     },

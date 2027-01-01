@@ -180,7 +180,7 @@ const nodeSchema = {
   ],
   additionalProperties: false,
 } as const;
-const qualityNodeSnapshotSchema = {
+export const qualityNodeSnapshotSchema = {
   type: 'object',
   properties: {
     nodeId: { type: 'string' },
@@ -364,6 +364,7 @@ export async function registerQualityRoutes(fastify: FastifyInstance) {
   fastify.post(
     '/api/quality/dashboards',
     {
+      attachValidation: true,
       schema: {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,
@@ -404,6 +405,7 @@ export async function registerQualityRoutes(fastify: FastifyInstance) {
   fastify.patch(
     '/api/quality/dashboards/:id',
     {
+      attachValidation: true,
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
@@ -477,6 +479,7 @@ export async function registerQualityRoutes(fastify: FastifyInstance) {
   fastify.put(
     '/api/quality/dashboards/:id/tree',
     {
+      attachValidation: true,
       schema: {
         params: idParamsSchema,
         querystring: emptyRequestSchema,
@@ -568,6 +571,7 @@ export async function registerQualityRoutes(fastify: FastifyInstance) {
   fastify.put(
     '/api/quality/home/order',
     {
+      attachValidation: true,
       schema: {
         params: emptyRequestSchema,
         querystring: emptyRequestSchema,

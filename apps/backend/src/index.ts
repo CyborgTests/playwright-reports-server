@@ -12,10 +12,12 @@ import Fastify from 'fastify';
 import { env } from './config/env.js';
 import { SESSION_COOKIE } from './lib/auth/resolve.js';
 import { llmAnalysisQueue } from './lib/llm/queue/index.js';
-import { documentApiRoute } from './lib/openapi.js';
+import { documentApiRoute, openApiComponents } from './lib/openapi.js';
 import { lifecycle } from './lib/service/lifecycle.js';
 import { closeAllSseStreams } from './lib/sse.js';
+import { perFileStepSchema } from './routes/cli.js';
 import { registerAllApiRoutes } from './routes/index.js';
+import { qualityNodeSnapshotSchema } from './routes/quality.js';
 import { APP_VERSION } from './version.js';
 
 const logByEnv = {
@@ -85,6 +87,10 @@ async function start() {
         { name: 'Users', description: 'User account management' },
       ],
       components: {
+        schemas: openApiComponents({
+          PerFileStep: perFileStepSchema,
+          QualityNodeSnapshot: qualityNodeSnapshotSchema,
+        }),
         securitySchemes: {
           sessionCookie: {
             type: 'apiKey',
