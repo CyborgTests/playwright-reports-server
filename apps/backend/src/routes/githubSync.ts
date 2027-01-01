@@ -33,6 +33,154 @@ const ConfigBodySchema = z.object({
 
 const UpdateBodySchema = ConfigBodySchema.partial();
 const EnabledBodySchema = z.object({ enabled: z.boolean() });
+const SyncParamsSchema = z.object({ id: z.string().min(1) });
+const RunsQuerySchema = z.looseObject({
+  page: z.string().optional(),
+  limit: z.string().optional(),
+  includeEmpty: z.string().optional(),
+});
+const DeleteQuerySchema = z.looseObject({ clearState: z.string().optional() });
+
+const syncErrorResponse = {
+  type: 'object',
+  required: ['error'],
+  properties: { error: { type: 'string' } },
+} as const;
+const syncNotFoundResponse = {
+  type: 'object',
+  required: ['success', 'error'],
+  properties: { success: { type: 'boolean', const: false }, error: { type: 'string' } },
+} as const;
+const syncRunResponse = {
+  type: 'object',
+  required: [
+    'id',
+    'syncConfigId',
+    'status',
+    'trigger',
+    'startedAt',
+    'uploaded',
+    'skipped',
+    'failed',
+  ],
+  properties: {
+    id: { type: 'string' },
+    syncConfigId: { type: 'string' },
+    status: { type: 'string', enum: ['running', 'success', 'partial', 'failed', 'cancelled'] },
+    trigger: { type: 'string', enum: ['cron', 'manual'] },
+    startedAt: { type: 'string' },
+    finishedAt: { type: 'string' },
+    uploaded: { type: 'integer' },
+    skipped: { type: 'integer' },
+    failed: { type: 'integer' },
+    message: { type: 'string' },
+  },
+} as const;
+const syncConfigResponse = {
+  type: 'object',
+  required: [
+    'id',
+    'name',
+    'enabled',
+    'repo',
+    'workflow',
+    'tokenSet',
+    'startDate',
+    'artifactPattern',
+    'projectTemplate',
+    'titleTemplate',
+    'cronSchedule',
+    'createdAt',
+    'updatedAt',
+  ],
+  properties: {
+    id: { type: 'string' },
+    name: { type: 'string' },
+    enabled: { type: 'boolean' },
+    repo: { type: 'string' },
+    workflow: { type: 'string' },
+    tokenSet: { type: 'boolean' },
+    startDate: { type: 'string' },
+    artifactPattern: { type: 'string' },
+    projectTemplate: { type: 'string' },
+    titleTemplate: { type: 'string' },
+    cronSchedule: { type: 'string' },
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+} as const;
+const syncStatusResponse = {
+  type: 'object',
+  required: [
+    'configId',
+    'isRunning',
+    'syncedArtifacts',
+    'pendingArtifacts',
+    'abandonedArtifacts',
+    'consecutiveFailures',
+  ],
+  properties: {
+    configId: { type: 'string' },
+    isRunning: { type: 'boolean' },
+    lastRun: syncRunResponse,
+    nextRun: { type: 'string' },
+    syncedArtifacts: { type: 'integer' },
+    pendingArtifacts: { type: 'integer' },
+    abandonedArtifacts: { type: 'integer' },
+    consecutiveFailures: { type: 'integer' },
+    failingSince: { type: 'string' },
+    progress: {
+      type: 'object',
+      required: ['phase', 'total', 'current', 'uploaded', 'failed', 'skipped', 'startedAt'],
+      properties: {
+        phase: { type: 'string', enum: ['scanning', 'downloading', 'uploading'] },
+        total: { type: 'integer' },
+        current: { type: 'integer' },
+        download: {
+          type: 'object',
+          required: ['artifact', 'done', 'total'],
+          properties: {
+            artifact: { type: 'string' },
+            done: { type: 'integer' },
+            total: { type: 'integer' },
+          },
+        },
+        upload: {
+          type: 'object',
+          required: ['artifact', 'done', 'total'],
+          properties: {
+            artifact: { type: 'string' },
+            done: { type: 'integer' },
+            total: { type: 'integer' },
+          },
+        },
+        uploaded: { type: 'integer' },
+        failed: { type: 'integer' },
+        skipped: { type: 'integer' },
+        startedAt: { type: 'string' },
+      },
+    },
+  },
+} as const;
+
+const pageResponseSchema = (items: object) => ({
+  type: 'object',
+  required: ['data', 'pagination'],
+  properties: {
+    data: { type: 'array', items },
+    pagination: {
+      type: 'object',
+      required: ['page', 'limit', 'total', 'totalPages', 'hasMore'],
+      properties: {
+        page: { type: 'integer' },
+        limit: { type: 'integer' },
+        total: { type: 'integer' },
+        totalPages: { type: 'integer' },
+        hasMore: { type: 'boolean' },
+      },
+    },
+  },
+});
 
 function validateRuntime(body: z.infer<typeof ConfigBodySchema>): string | undefined {
   try {
@@ -54,55 +202,98 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
     const cfgGuard = { preHandler: authorize(CAPABILITIES.configGithubSync) };
     const runGuard = { preHandler: authorize(CAPABILITIES.runGithubSync) };
 
-    fastify.get('/api/config/github-sync', async () => {
-      return githubSyncConfigService.listWithStatus((id) => githubSyncCron.nextRun(id));
-    });
-
-    fastify.get('/api/config/github-sync/events', async (request, reply) => {
-      // Custom cadence: poll every 1s while a sync is running, otherwise a
-      // 30s comment heartbeat - so the helper's fixed keepalive is opted out.
-      const stream = openSseStream(fastify, request, reply, 'github-sync events', {
-        keepaliveMs: null,
-      });
-      const onChange = () => stream.event('changed', {});
-
-      let idleTicks = 0;
-      const tick = setInterval(() => {
-        if (stream.closed) return;
-        if (hasActiveRun()) {
-          idleTicks = 0;
-          stream.event('changed', {});
-        } else if (++idleTicks >= 30) {
-          idleTicks = 0;
-          stream.write(': keepalive\n\n');
-        }
-      }, 1_000);
-
-      stream.onClose(() => {
-        clearInterval(tick);
-        githubSyncEvents.off('changed', onChange);
-      });
-
-      if (!stream.event('changed', {})) return;
-      githubSyncEvents.on('changed', onChange);
-    });
-
-    fastify.post('/api/config/github-sync', cfgGuard, async (request, reply) => {
-      const parsed = ConfigBodySchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'invalid' });
+    fastify.get(
+      '/api/config/github-sync',
+      {
+        schema: {
+          response: {
+            200: {
+              type: 'array',
+              items: {
+                ...syncConfigResponse,
+                properties: {
+                  ...syncConfigResponse.properties,
+                  status: syncStatusResponse,
+                },
+                required: [...syncConfigResponse.required, 'status'],
+              },
+            },
+          },
+        },
+      },
+      async () => {
+        return githubSyncConfigService.listWithStatus((id) => githubSyncCron.nextRun(id));
       }
-      const runtimeError = validateRuntime(parsed.data);
-      if (runtimeError) return reply.status(400).send({ error: runtimeError });
+    );
 
-      const cfg = githubSyncConfigService.create(parsed.data);
-      githubSyncCron.scheduleIfEnabled(cfg.id);
-      return cfg;
-    });
+    fastify.get(
+      '/api/config/github-sync/events',
+      {
+        schema: { response: { 200: { type: 'string' } } },
+      },
+      async (request, reply) => {
+        // Custom cadence: poll every 1s while a sync is running, otherwise a
+        // 30s comment heartbeat - so the helper's fixed keepalive is opted out.
+        const stream = openSseStream(fastify, request, reply, 'github-sync events', {
+          keepaliveMs: null,
+        });
+        const onChange = () => stream.event('changed', {});
+
+        let idleTicks = 0;
+        const tick = setInterval(() => {
+          if (stream.closed) return;
+          if (hasActiveRun()) {
+            idleTicks = 0;
+            stream.event('changed', {});
+          } else if (++idleTicks >= 30) {
+            idleTicks = 0;
+            stream.write(': keepalive\n\n');
+          }
+        }, 1_000);
+
+        stream.onClose(() => {
+          clearInterval(tick);
+          githubSyncEvents.off('changed', onChange);
+        });
+
+        if (!stream.event('changed', {})) return;
+        githubSyncEvents.on('changed', onChange);
+      }
+    );
+
+    fastify.post(
+      '/api/config/github-sync',
+      {
+        ...cfgGuard,
+        schema: {
+          body: z.toJSONSchema(ConfigBodySchema, { target: 'openapi-3.0', io: 'input' }),
+          response: { 200: syncConfigResponse, 400: syncErrorResponse },
+        },
+      },
+      async (request, reply) => {
+        const parsed = ConfigBodySchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'invalid' });
+        }
+        const runtimeError = validateRuntime(parsed.data);
+        if (runtimeError) return reply.status(400).send({ error: runtimeError });
+
+        const cfg = githubSyncConfigService.create(parsed.data);
+        githubSyncCron.scheduleIfEnabled(cfg.id);
+        return cfg;
+      }
+    );
 
     fastify.patch<{ Params: { id: string } }>(
       '/api/config/github-sync/:id',
-      cfgGuard,
+      {
+        ...cfgGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          body: z.toJSONSchema(UpdateBodySchema, { target: 'openapi-3.0', io: 'input' }),
+          response: { 200: syncConfigResponse, 400: syncErrorResponse, 404: syncErrorResponse },
+        },
+      },
       async (request, reply) => {
         const parsed = UpdateBodySchema.safeParse(request.body);
         if (!parsed.success) {
@@ -139,7 +330,22 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
 
     fastify.patch<{ Params: { id: string } }>(
       '/api/config/github-sync/:id/enabled',
-      cfgGuard,
+      {
+        ...cfgGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          body: z.toJSONSchema(EnabledBodySchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['id', 'enabled'],
+              properties: { id: { type: 'string' }, enabled: { type: 'boolean' } },
+            },
+            400: syncErrorResponse,
+            404: syncErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const parsed = EnabledBodySchema.safeParse(request.body);
         if (!parsed.success) {
@@ -154,7 +360,22 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
 
     fastify.delete<{ Params: { id: string }; Querystring: { clearState?: string } }>(
       '/api/config/github-sync/:id',
-      cfgGuard,
+      {
+        ...cfgGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          querystring: z.toJSONSchema(DeleteQuerySchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['id', 'clearState'],
+              properties: { id: { type: 'string' }, clearState: { type: 'boolean' } },
+            },
+            400: syncErrorResponse,
+            404: syncErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const clearState = request.query.clearState === 'true';
         if (isRunning(request.params.id)) {
@@ -169,7 +390,22 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
 
     fastify.post<{ Params: { id: string } }>(
       '/api/config/github-sync/:id/run',
-      runGuard,
+      {
+        ...runGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['status', 'id'],
+              properties: { status: { type: 'string', const: 'started' }, id: { type: 'string' } },
+            },
+            400: syncErrorResponse,
+            404: syncErrorResponse,
+            409: syncErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const cfg = githubSyncConfigService.getResolved(request.params.id);
         if (!cfg) return reply.status(404).send({ error: 'sync config not found' });
@@ -186,21 +422,69 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
     fastify.get<{
       Params: { id: string };
       Querystring: { page?: string; limit?: string; includeEmpty?: string };
-    }>('/api/config/github-sync/:id/runs', async (request, reply) => {
-      if (!githubSyncConfigService.get(request.params.id)) {
-        return reply.status(404).send({ success: false, error: 'sync config not found' });
+    }>(
+      '/api/config/github-sync/:id/runs',
+      {
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          querystring: z.toJSONSchema(RunsQuerySchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: pageResponseSchema(syncRunResponse),
+            400: syncErrorResponse,
+            404: syncNotFoundResponse,
+          },
+        },
+      },
+      async (request, reply) => {
+        if (!githubSyncConfigService.get(request.params.id)) {
+          return reply.status(404).send({ success: false, error: 'sync config not found' });
+        }
+        const { page, limit, offset } = parsePageQuery(request.query);
+        const { runs, total } = githubSyncConfigService.listRuns(request.params.id, {
+          limit,
+          offset,
+          includeEmpty: request.query.includeEmpty === 'true',
+        });
+        return pageResponse(runs, total, page, limit);
       }
-      const { page, limit, offset } = parsePageQuery(request.query);
-      const { runs, total } = githubSyncConfigService.listRuns(request.params.id, {
-        limit,
-        offset,
-        includeEmpty: request.query.includeEmpty === 'true',
-      });
-      return pageResponse(runs, total, page, limit);
-    });
+    );
 
     fastify.get<{ Params: { id: string } }>(
       '/api/config/github-sync/:id/failures',
+      {
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: [
+                  'artifactId',
+                  'runId',
+                  'artifactName',
+                  'phase',
+                  'attempts',
+                  'lastAttemptAt',
+                ],
+                properties: {
+                  artifactId: { type: 'string' },
+                  runId: { type: 'string' },
+                  artifactName: { type: 'string' },
+                  runDate: { type: 'string' },
+                  phase: { type: 'string', enum: ['download', 'upload'] },
+                  attempts: { type: 'integer' },
+                  lastError: { type: 'string' },
+                  lastAttemptAt: { type: 'string' },
+                  abandonedReason: { type: 'string', const: 'expired' },
+                },
+              },
+            },
+            400: syncErrorResponse,
+            404: syncNotFoundResponse,
+          },
+        },
+      },
       async (request, reply) => {
         if (!githubSyncConfigService.get(request.params.id)) {
           return reply.status(404).send({ success: false, error: 'sync config not found' });
@@ -211,7 +495,26 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
 
     fastify.post<{ Params: { id: string } }>(
       '/api/config/github-sync/:id/rescan',
-      runGuard,
+      {
+        ...runGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['status', 'id', 'fullScan'],
+              properties: {
+                status: { type: 'string', const: 'started' },
+                id: { type: 'string' },
+                fullScan: { type: 'boolean', const: true },
+              },
+            },
+            400: syncErrorResponse,
+            404: syncNotFoundResponse,
+            409: syncNotFoundResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const cfg = githubSyncConfigService.getResolved(request.params.id);
         if (!cfg) return reply.status(404).send({ success: false, error: 'sync config not found' });
@@ -227,7 +530,21 @@ export async function registerGithubSyncRoutes(fastify: FastifyInstance) {
 
     fastify.post<{ Params: { id: string } }>(
       '/api/config/github-sync/:id/stop',
-      runGuard,
+      {
+        ...runGuard,
+        schema: {
+          params: z.toJSONSchema(SyncParamsSchema, { target: 'openapi-3.0', io: 'input' }),
+          response: {
+            200: {
+              type: 'object',
+              required: ['id', 'stopped'],
+              properties: { id: { type: 'string' }, stopped: { type: 'boolean' } },
+            },
+            400: syncErrorResponse,
+            404: syncErrorResponse,
+          },
+        },
+      },
       async (request, reply) => {
         const cfg = githubSyncConfigService.get(request.params.id);
         if (!cfg) return reply.status(404).send({ error: 'sync config not found' });

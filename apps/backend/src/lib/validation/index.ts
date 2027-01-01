@@ -1,3 +1,4 @@
+import type { FastifyRequest, FastifySchema, FastifySchemaCompiler } from 'fastify';
 import type { z } from 'zod';
 
 export class ValidationError extends Error {
@@ -25,6 +26,25 @@ export function zodErrorResponse(error: z.ZodError): {
     issues,
   };
 }
+
+export function validationErrorDetails(
+  validationError: FastifyRequest['validationError']
+): Array<{ field: string; message: string }> {
+  const issues = validationError?.validation as
+    | Array<{ instancePath?: string; message?: string }>
+    | undefined;
+  return (issues ?? []).map((issue) => ({
+    field: (issue.instancePath ?? '').split('/').filter(Boolean).join('.'),
+    message: issue.message ?? 'Invalid value',
+  }));
+}
+
+/**
+ * Validator compiler for routes that stream multipart bodies with `request.parts()`.
+ * `request.body` is never populated there, so the body schema only documents the
+ * form and the handler checks the parts itself.
+ */
+export const skipStreamedBodyValidation: FastifySchemaCompiler<FastifySchema> = () => () => true;
 
 export function validateSchema<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
   const result = schema.safeParse(data);

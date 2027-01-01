@@ -457,7 +457,7 @@ export class AnalyticsService {
 
       return {
         runId: report.reportID,
-        timestamp: new Date(report.createdAt),
+        timestamp: new Date(report.createdAt).toISOString(),
         totalTests: stats?.total || 0,
         passed: stats?.expected || 0,
         failed: stats?.unexpected || 0,

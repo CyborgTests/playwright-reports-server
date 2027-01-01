@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { sendApiError } from '../lib/apiError.js';
 import { registerAdminRoutes } from './admin.js';
 import { registerAnalyticsRoutes } from './analytics.js';
 import { registerApiKeysRoutes } from './apiKeys.js';
@@ -22,10 +23,25 @@ import { registerReportRoutes } from './reports.js';
 import { registerResultRoutes } from './results.js';
 import { registerServeRoutes } from './serve.js';
 import { registerSsoConfigRoutes } from './ssoConfig.js';
+import { registerSystemRoutes } from './system.js';
 import { registerTestsRoutes } from './tests.js';
 import { registerUsersRoutes } from './users.js';
 
 export async function registerApiRoutes(fastify: FastifyInstance) {
+  fastify.setErrorHandler(sendApiError);
+
+  fastify.addHook('onRoute', (route) => {
+    if (!route.url.startsWith('/api/')) return;
+
+    const schema = route.schema ?? {};
+    if (schema.body || schema.headers || schema.params || schema.querystring) return;
+
+    route.schema = {
+      ...schema,
+      querystring: { type: 'object', properties: {}, additionalProperties: true },
+    };
+  });
+
   await registerAuthRoutes(fastify);
   await registerOAuthRoutes(fastify);
   await registerUsersRoutes(fastify);
@@ -51,4 +67,9 @@ export async function registerApiRoutes(fastify: FastifyInstance) {
   await registerFailureClusterRoutes(fastify);
   await registerEventsRoutes(fastify);
   await registerAdminRoutes(fastify);
+}
+
+export async function registerAllApiRoutes(fastify: FastifyInstance) {
+  await registerSystemRoutes(fastify);
+  await registerApiRoutes(fastify);
 }
