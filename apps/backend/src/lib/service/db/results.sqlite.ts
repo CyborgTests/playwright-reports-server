@@ -99,6 +99,24 @@ export class ResultDatabase {
     dataEvents.emitChanged('result');
   }
 
+  /**
+   * Insert a shard and return every result of its run, in one write transaction.
+   *
+   * Uploads that finish together are serialized by SQLite, also across server
+   * processes sharing the database, so only one of them can see the insert that
+   * completes the run.
+   */
+  public onShardCreated(result: Result, run: { testRun?: string; project?: string }): Result[] {
+    const runResults = this.db
+      .transaction(() => {
+        this.insertResult(result);
+        return this.query(run).results;
+      })
+      .immediate();
+    dataEvents.emitChanged('result');
+    return runResults;
+  }
+
   public getDistinctProjects(): string[] {
     const compiled = this.k
       .selectFrom('results')

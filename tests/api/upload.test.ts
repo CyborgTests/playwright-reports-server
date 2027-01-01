@@ -97,6 +97,30 @@ test('/api/result/upload keeps shard-specific fields off the merged report', asy
   expect(report.triggerReportGeneration).toBeUndefined();
 });
 
+test('/api/result/upload generates one report when all shards arrive at once', async ({ api }) => {
+  const testRun = randomUUID();
+  const shardTotal = 4;
+
+  const uploads = await Promise.all(
+    Array.from({ length: shardTotal }, (_, index) =>
+      api.result.upload('./tests/testdata/correct_blob.zip', {
+        project: 'Smoke',
+        testRun,
+        shardCurrent: index + 1,
+        shardTotal,
+        triggerReportGeneration: true,
+      })
+    )
+  );
+
+  for (const { response } of uploads) expect(response.status()).toBe(200);
+  const generated = uploads.flatMap(({ body }) => body.data.generatedReport?.reportId ?? []);
+  expect(generated).toHaveLength(1);
+
+  const { json } = await api.report.list({ tags: `testRun:${testRun}` });
+  expect(json.reports.map((r: { reportID: string }) => r.reportID)).toEqual(generated);
+});
+
 test('/api/result/upload without file should fail', async ({ request }) => {
   const resp = await request.put('/api/result/upload', {
     multipart: { project: 'Smoke', tag: 'no-file' },
