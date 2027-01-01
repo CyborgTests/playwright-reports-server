@@ -4,11 +4,13 @@ import { LLM_PROVIDER_TYPES, type LLMProviderType } from '@playwright-reports/sh
 import { createProvider, llmService } from '../index.js';
 import type { LLMProviderConfig, SegmentedPrompt } from '../types/index.js';
 import { AnthropicProvider } from './anthropic.js';
+import { BedrockProvider } from './bedrock.js';
 import { CursorProvider } from './cursor.js';
 import { OpenAIProvider } from './openai.js';
 
 interface Call {
   method: string;
+  redirect: RequestInit['redirect'];
   url: string;
   headers: Record<string, string>;
   body: unknown;
@@ -27,6 +29,7 @@ function mockFetch(routes: Record<string, () => Response>): Call[] {
     const url = String(input);
     calls.push({
       method,
+      redirect: init.redirect,
       url,
       headers: (init.headers ?? {}) as Record<string, string>,
       body: init.body ? JSON.parse(String(init.body)) : undefined,
@@ -76,6 +79,7 @@ describe('createProvider', () => {
   const expected: Record<LLMProviderType, unknown> = {
     openai: OpenAIProvider,
     anthropic: AnthropicProvider,
+    bedrock: BedrockProvider,
     cursor: CursorProvider,
   };
 
@@ -114,6 +118,163 @@ describe('OpenAI-compatible (regression)', () => {
       temperature: 0,
     });
     assert.equal(calls[1].headers['api-key'], undefined);
+  });
+});
+
+describe('Amazon Bedrock Runtime', () => {
+  const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1';
+  const model = 'openai.gpt-oss-20b-1:0';
+  const cfg = config('bedrock', base, model);
+  const chat = `POST ${base}/chat/completions`;
+
+  it('never probes /models or starts inference on initialization or discovery', async () => {
+    const calls = mockFetch({});
+    const provider = createProvider(cfg);
+    assert.equal(await provider.validateConfig(), true);
+    assert.equal(await provider.getContextWindow(), null);
+    assert.deepEqual(await provider.getAvailableModels(), []);
+    assert.deepEqual(await llmService.discoverModels(cfg), { success: true, models: [] });
+    assert.deepEqual(calls, []);
+  });
+
+  it('accepts a one-token length stop with no text on an explicit test', async () => {
+    const calls = mockFetch({
+      [chat]: () =>
+        json({
+          choices: [{ message: { role: 'assistant', content: null }, finish_reason: 'length' }],
+        }),
+    });
+    const res = await llmService.testConnection({ ...cfg, baseUrl: `${base}/` });
+    assert.equal(res.success, true, res.error);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].redirect, 'error');
+    assert.equal(calls[0].headers.Authorization, 'Bearer secret');
+    assert.deepEqual(calls[0].body, {
+      model,
+      messages: [{ role: 'user', content: 'ping' }],
+      max_completion_tokens: 1,
+    });
+  });
+
+  for (const [status, hint] of [
+    [401, /key/],
+    [403, /permissions/],
+    [400, /model ID/],
+    [404, /model ID/],
+    [429, /429/],
+    [200, /invalid/],
+  ] as const) {
+    it(`rejects HTTP ${status} error bodies without exposing them`, async () => {
+      const calls = mockFetch({ [chat]: () => json({ error: { message: 'secret' } }, status) });
+      const res = await llmService.testConnection(cfg);
+      assert.equal(res.success, false);
+      assert.match(res.error ?? '', hint);
+      assert.doesNotMatch(res.error ?? '', /secret/);
+      assert.equal(calls.length, 1);
+    });
+  }
+
+  it('rejects invalid configurations before a test or an analysis can send the key', async () => {
+    const calls = mockFetch({});
+    for (const bad of [
+      { apiKey: ' ' },
+      { apiKey: 'secret\nvalue' },
+      { model: ' ' },
+      { baseUrl: base.replace('https:', 'http:') },
+      { baseUrl: base.replace('.com/', '.com.example.org/') },
+      { baseUrl: base.replace('.com/', '.com@other.example/') },
+      { baseUrl: `${base}?other` },
+    ]) {
+      const input = { ...cfg, ...bad };
+      assert.equal((await llmService.testConnection(input)).success, false);
+      await assert.rejects(createProvider(input).sendSegmentedMessage(prompt), /Bedrock/);
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it('requires a real assistant message even for a one-token length stop', async () => {
+    for (const message of [[], {}, { role: 'user', content: 'echo' }, { role: 'assistant' }]) {
+      mockFetch({ [chat]: () => json({ choices: [{ message, finish_reason: 'length' }] }) });
+      assert.equal((await llmService.testConnection(cfg)).success, false);
+    }
+  });
+
+  it('never logs or exposes the contents of a failed Bedrock analysis', async (t) => {
+    const log = t.mock.method(console, 'error', () => undefined);
+    for (const status of [400, 401, 403, 429, 500, 200]) {
+      mockFetch({ [chat]: () => new Response('private-marker', { status }) });
+      await assert.rejects(createProvider(cfg).sendSegmentedMessage(prompt), (error: Error) => {
+        assert.doesNotMatch(error.message, /private-marker/);
+        return true;
+      });
+    }
+    for (const call of log.mock.calls) {
+      assert.doesNotMatch(call.arguments.join(' '), /private-marker/);
+    }
+  });
+
+  it('rejects incomplete, filtered, tool and echoed user messages as report answers', async () => {
+    for (const [role, reason] of [
+      ['assistant', 'length'],
+      ['assistant', 'content_filter'],
+      ['assistant', 'tool_calls'],
+      ['assistant', undefined],
+      ['user', 'stop'],
+    ]) {
+      mockFetch({
+        [chat]: () =>
+          json({ choices: [{ message: { role, content: 'partial' }, finish_reason: reason }] }),
+      });
+      await assert.rejects(createProvider(cfg).sendSegmentedMessage(prompt), /Bedrock/);
+    }
+  });
+
+  it('preserves the profile ID, images, token limit, temperature and usage', async () => {
+    const profile = 'us.openai.gpt-5.4';
+    const calls = mockFetch({
+      [chat]: () =>
+        json({
+          choices: [{ message: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23 },
+        }),
+    });
+    const result = await llmService.sendViaModel({ ...cfg, model: profile }, prompt, {
+      maxTokens: 512,
+      temperature: 0.3,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers.Authorization, 'Bearer secret');
+    assert.equal(calls[0].redirect, 'error');
+    assert.deepEqual(calls[0].body, {
+      model: profile,
+      messages: [
+        { role: 'system', content: 'You are a test analyst.' },
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,aGk=' } },
+            { type: 'text', text: 'Why did it fail?' },
+          ],
+        },
+      ],
+      max_completion_tokens: 512,
+      temperature: 0.3,
+    });
+    assert.equal(result.content, 'answer');
+    assert.equal(result.finishReason, 'stop');
+    assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 3, totalTokens: 23 });
+  });
+
+  it('keeps inline reasoning out of reports, including when the answer is truncated', async () => {
+    const provider = createProvider(cfg);
+    let content = '<reasoning>one</reasoning>\n<reasoning>two</reasoning>answer <reasoning>';
+    mockFetch({
+      [chat]: () =>
+        json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
+    });
+    assert.equal((await provider.sendSegmentedMessage(prompt)).content, 'answer <reasoning>');
+    content = '<reasoning>one</reasoning><reasoning>truncated';
+    await assert.rejects(provider.sendSegmentedMessage(prompt), /no answer/);
   });
 });
 

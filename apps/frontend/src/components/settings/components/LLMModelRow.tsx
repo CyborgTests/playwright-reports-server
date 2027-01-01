@@ -106,6 +106,7 @@ export function LLMModelRow({
               <span className="font-mono">{m.model}</span>
             </div>
             <div className="font-mono truncate">{m.baseUrl}</div>
+            {m.provider === 'bedrock' && <div>Test runs a billable one-token request.</div>}
             <div>
               {m.parallelRequests} parallel request{m.parallelRequests === 1 ? '' : 's'}
               {group ? (

@@ -71,10 +71,15 @@ describe('request schemas', () => {
 
   for (const provider of LLM_PROVIDER_TYPES) {
     it(`returns models of provider ${provider}`, async () => {
+      // Bedrock only accepts its own runtime URL.
+      const baseUrl =
+        provider === 'bedrock'
+          ? 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1'
+          : 'https://example.com';
       const created = await fastify.inject({
         method: 'POST',
         url: '/api/config/llm-models',
-        payload: { label: provider, provider, baseUrl: 'https://example.com', model: 'm' },
+        payload: { label: provider, provider, baseUrl, model: 'm', apiKey: 'key' },
       });
       assert.equal(created.statusCode, 201, created.body);
       assert.equal(created.json().provider, provider);

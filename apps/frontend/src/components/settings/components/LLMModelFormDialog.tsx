@@ -69,7 +69,7 @@ export function LLMModelFormDialog({
         <DialogHeader>
           <div className="flex items-center justify-between gap-2 pr-6">
             <DialogTitle>{editingId ? 'Edit model' : 'Add model'}</DialogTitle>
-            {editingId && onAddMoreFromProvider && (
+            {editingId && onAddMoreFromProvider && form.provider !== 'bedrock' && (
               <Button size="sm" onClick={onAddMoreFromProvider} disabled={saving}>
                 Add more models from this provider
               </Button>
@@ -101,6 +101,7 @@ export function LLMModelFormDialog({
                     ...form,
                     provider: next,
                     baseUrl: baseUrlForProvider(form.baseUrl, form.provider, next),
+                    apiKey: next === 'bedrock' || form.provider === 'bedrock' ? '' : form.apiKey,
                   });
                 }}
               >
@@ -118,12 +119,21 @@ export function LLMModelFormDialog({
             </div>
             <div className="space-y-1">
               <Label htmlFor="lm-model">Model</Label>
-              <ModelIdInput
-                id="lm-model"
-                value={form.model}
-                onChange={(model) => setForm({ ...form, model })}
-                discoverBody={discoverBody}
-              />
+              {form.provider === 'bedrock' ? (
+                <Input
+                  id="lm-model"
+                  value={form.model}
+                  onChange={(e) => setForm({ ...form, model: e.target.value })}
+                  placeholder="openai.gpt-oss-20b-1:0"
+                />
+              ) : (
+                <ModelIdInput
+                  id="lm-model"
+                  value={form.model}
+                  onChange={(model) => setForm({ ...form, model })}
+                  discoverBody={discoverBody}
+                />
+              )}
             </div>
           </div>
           <div className="space-y-1">
@@ -137,7 +147,9 @@ export function LLMModelFormDialog({
             {provider.hint && <p className="text-xs text-muted-foreground">{provider.hint}</p>}
           </div>
           <div className="space-y-1">
-            <Label htmlFor="lm-key">API key {editingId && '(leave blank to keep current)'}</Label>
+            <Label htmlFor="lm-key">
+              API key {editingId && '(leave blank to keep the key for the same provider)'}
+            </Label>
             <Input
               id="lm-key"
               type="password"

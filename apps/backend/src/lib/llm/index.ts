@@ -2,6 +2,7 @@ import type { DiscoveredModel } from '@playwright-reports/shared';
 import { withProbeSlot } from './probeThrottle.js';
 import { AnthropicProvider } from './providers/anthropic.js';
 import type { LLMProvider } from './providers/base.js';
+import { BedrockProvider } from './providers/bedrock.js';
 import { CursorProvider } from './providers/cursor.js';
 import { OpenAIProvider } from './providers/openai.js';
 import type {
@@ -28,6 +29,8 @@ export function createProvider(config: LLMProviderConfig): LLMProvider {
       return new AnthropicProvider(config);
     case 'cursor':
       return new CursorProvider(config);
+    case 'bedrock':
+      return new BedrockProvider(config);
     default: {
       const unknown: never = config.provider;
       throw new Error(`Unknown LLM provider: ${unknown}`);
